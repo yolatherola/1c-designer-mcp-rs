@@ -1,4 +1,6 @@
 //! Exercise the real child process without any language runtime on PATH.
+#[path = "stdio/modules.rs"]
+mod modules;
 #[path = "stdio/templates.rs"]
 mod templates;
 #[path = "stdio/template_batch.rs"]

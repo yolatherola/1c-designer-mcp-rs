@@ -1,5 +1,6 @@
 //! Offline preparation of existing XML templates. No import or capture.
 mod batch;
+pub(crate) mod modules;
 mod output;
 mod xml;
 use crate::{

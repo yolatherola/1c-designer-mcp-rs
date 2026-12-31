@@ -51,6 +51,12 @@ fn identity<'a>(doc: &'a Document<'a>, kind: &'static str, id: &str, name: &str)
     Ok(object)
 }
 
+pub(super) fn module(raw: &[u8], kind: &'static str, id: &str, name: &str) -> Check<()> {
+    let doc = parse(raw)?;
+    identity(&doc, kind, id, name)?;
+    Ok(())
+}
+
 pub(super) fn metadata(parent: &[u8], descriptor: &[u8], p: &Profile, target: &super::batch::Target<'_>) -> Check<()> {
     let owner = parse(parent)?;
     let (root, kind) = if let Some(name) = target.owner {

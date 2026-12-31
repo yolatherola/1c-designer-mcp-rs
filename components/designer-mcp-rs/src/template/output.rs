@@ -38,7 +38,7 @@ pub(super) struct Destination {
     _held: Vec<File>,
 }
 
-fn protect(dirs: &mut BTreeSet<PathBuf>, path: &Path) -> Check<()> {
+pub(super) fn protect(dirs: &mut BTreeSet<PathBuf>, path: &Path) -> Check<()> {
     local(path)?;
     for item in path.ancestors().filter(|a| a.parent().is_some()) {
         dirs.insert(item.to_owned());
@@ -75,13 +75,17 @@ fn create(path: &Path, bytes: &[u8]) -> Check<()> {
 
 impl Destination {
     pub fn open(grant: Grant, profile: &Profile, review: bool) -> Check<Self> {
+        Self::for_roots(grant, &profile.source_root, &profile.saved_root, review)
+    }
+
+    pub fn for_roots(grant: Grant, source: &Path, saved: &Path, review: bool) -> Check<Self> {
         need(hex(&grant.change_id, 32) && grant.change_id != "0".repeat(32), PROFILE)?;
         let mut paths = BTreeSet::new();
         protect(&mut paths, &grant.directory)?;
         need(!paths.is_empty(), PROFILE)?;
         let held = paths.iter().map(|dir| directory(dir)).collect::<Check<Vec<_>>>()?;
         let dst = canonical(&grant.directory)?;
-        for input in [&profile.saved_root, &profile.source_root] {
+        for input in [saved, source] {
             let src = canonical(input)?;
             need(!src.starts_with(&dst) && !dst.starts_with(src), PROFILE)?;
         }
@@ -135,7 +139,15 @@ impl Destination {
         let manifest = json!({"schemaVersion":7,"sourceRoot":profile.source_root,
             "changeId":self.change,"members":reply["members"],"payload":reply["payload"],
             "fingerprint":reply["fingerprint"]});
-        let data = serde_json::to_vec(&manifest).map_err(|_| PROFILE)?;
+        self.finish_manifest(reply, packages, ready, &manifest)
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.root.join("bundle.json")
+    }
+
+    pub fn finish_manifest(&self, reply: &mut Value, packages: &[Package], ready: bool, manifest: &Value) -> Check<()> {
+        let data = serde_json::to_vec(manifest).map_err(|_| PROFILE)?;
         if self.review || ready {
             self.process(packages, &data, false).map_err(|_| REVIEW)?;
         } else {

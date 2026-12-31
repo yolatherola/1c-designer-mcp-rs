@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Пакеты BSL / BSL module bundles
+
+Режимы `--bsl-modules` и `--review-bsl-modules` готовят и проверяют локальные пакеты для общих модулей, модулей объектов, менеджеров и наборов записей. Из чистого клона можно проверить одиночные изменения и пакеты до 32 модулей. Подключение к базе и применение изменений остаются отдельными этапами.
+
+Prepare and verify pinned local BSL bundles with the standalone Rust server. The stdio tests cover individual changes, batches and verification after restart without 1C. Database checks and deployment are separate.
+
 ### Проверка разрешений помощника / Helper assignments
 
 В режиме `--assigned-stdio` сервер выдаёт одно разрешение на каждое из трёх подключений, проверяет ответ и при закрытии сопоставляет разрешения с журналом. Для испытания редактора 8.3.18.1208 x86 по-прежнему нужен внешний запуск помощника. Тесты разрешений доступны без 1С.

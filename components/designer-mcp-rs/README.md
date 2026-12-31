@@ -147,6 +147,53 @@ cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --loc
 
 Сравнение внутренних данных не подтверждает соответствие всех экспортированных XML-файлов пакету. Поэтому `exportedXmlCompared` и `savedContentCompared` остаются ложными. Проверка не выполняет захват или помещение и не разрешает повтор записи при неизвестном результате.
 
+## Локальные пакеты изменений BSL
+
+Из чистого клона на Windows можно проверить подготовку и повторное чтение пакета без установки 1С.
+В каталоге компонента выполните `cargo test --locked --release --test stdio bsl_packages`.
+В [примерах тестов](tests/stdio/modules.rs) клиент создаёт учебные XML и BSL и запускает сервер с пустым PATH.
+
+| Компонент | Один модуль | Пакет из 1–32 модулей |
+| --- | --- | --- |
+| CommonModule | `prepare_change` | `prepare_module_batch` |
+| ObjectModule | `prepare_object_module_change` | `prepare_object_module_batch` |
+| ObjectModule, ManagerModule, RecordSetModule | `prepare_bsl_module_change` | `prepare_bsl_module_batch` |
+
+Поддерживаются модули объектов документов, справочников, отчётов и обработок, модули менеджеров документов и справочников и модули наборов записей регистров сведений. Формы в этот режим не входят.
+
+Запуск для создания одного локального пакета — `designer-mcp --bsl-modules <profile.json> --sha256 <digest>`.
+Вместо значений в угловых скобках укажите абсолютный путь и SHA-256 байтов файла профиля.
+Пример структуры профиля для одного документа, где три хеша нужно заменить на 64 строчные шестнадцатеричные цифры каждый.
+
+```json
+{
+  "schemaVersion": 1,
+  "mode": "single",
+  "component": "ObjectModule",
+  "sourceRoot": "C:/example/new",
+  "savedRoot": "C:/example/old",
+  "members": [{
+    "objectName": "Document.Demo",
+    "uuid": "11111111-2222-3333-4444-555555555555",
+    "descriptorSha256": "<xml>",
+    "savedSha256": "<old>",
+    "candidateSha256": "<new>"
+  }],
+  "output": {"directory": "C:/example/out", "changeId": "11111111222233334444555555555555"}
+}
+```
+
+В обоих деревьях нужны одинаковые `Documents/Demo.xml` и разные версии `Documents/Demo/Ext/ObjectModule.bsl`.
+Создайте отдельный пустой каталог `out` и задайте новый уникальный `changeId`. Подкаталог с этим именем создаёт сервер.
+Для вызова `prepare_object_module_change` передайте `sourceRoot`, `objectName`, `expectedUuid` и `expectedGoldModuleSha256` из полей `sourceRoot`, `objectName`, `uuid` и `savedSha256`.
+Для режима `batch` передайте `sourceRoot` и массив `members` с полями `objectName`, `uuid`, `expectedGoldModuleSha256`. Обе команды `prepare_bsl_module_*` требуют ещё и `component`.
+
+Сервер сверяет обе версии с профилем и сохраняет точные байты, включая BOM и окончания строк.
+XML нужен для адресации. В списке `sourceFiles` только BSL. Ограничение на отдельный файл составляет 2 МиБ.
+Для проверки после перезапуска используйте `--review-bsl-modules` с тем же профилем, хешем и вызовом.
+При неизвестном результате записи используйте только проверку. Она ничего не создаёт и не исправляет.
+`baselineVerified: false` означает, что состояние базы не проверялось. В этом режиме нет захвата, загрузки в 1С, сохранения или обновления базы.
+
 ## Одноразовое разрешение на подключение помощника
 
 В подготовленном режиме учебного редактора 8.3.18.1208 x86 параметр `--assigned-stdio <brokerBirth>` включает локальные каналы с дополнительной проверкой каждой заявки. Формат времени создания и открытие каналов описаны ниже. В `rust-channels.json` появляется поле `assignment` со значением `rust-v1`. При выборе этого режима переход к другому протоколу при ошибке запрещён.
