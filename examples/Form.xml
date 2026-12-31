@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <UsualGroup name="Параметры" id="1">
+      <Group>Vertical</Group>
+      <ChildItems>
+        <InputField name="Период" id="2"/>
+      </ChildItems>
+    </UsualGroup>
+  </ChildItems>
+</Form>

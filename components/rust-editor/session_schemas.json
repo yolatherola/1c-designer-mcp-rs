@@ -1,0 +1,108 @@
+{
+  "attach_existing_designer": {
+    "type": "object",
+    "properties": {
+      "process_id": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "expected_birth_utc": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "process_id",
+      "expected_birth_utc"
+    ],
+    "additionalProperties": false
+  },
+  "read_existing_module": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "object_uuid": {
+        "type": "string"
+      },
+      "module_kind": {
+        "type": "string"
+      },
+      "expected_class_uuid": {
+        "type": "string"
+      },
+      "expected_property_uuid": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "count": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 120
+      },
+      "expected_sha256": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "object_uuid"
+    ],
+    "additionalProperties": false
+  },
+  "replace_existing_module_text": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "capture_id": {
+        "type": "string"
+      },
+      "expected_sha256": {
+        "type": "string"
+      },
+      "start_utf16": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "end_utf16": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "replacement": {
+        "type": "string",
+        "maxLength": 524288
+      },
+      "request_key": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{32}$"
+      }
+    },
+    "required": [
+      "session_id",
+      "capture_id",
+      "expected_sha256",
+      "start_utf16",
+      "end_utf16",
+      "replacement",
+      "request_key"
+    ],
+    "additionalProperties": false
+  },
+  "disconnect_existing_designer": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "additionalProperties": false
+  }
+}

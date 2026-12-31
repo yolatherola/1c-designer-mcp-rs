@@ -1,0 +1,404 @@
+//! Exact version proof for one artificial repository change. Indexes must agree
+//! on row numbers. Only selected history rows and one external module are read.
+use super::*;
+use crate::profile;
+use std::path::Path;
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
+
+pub(crate) struct Scope<'a> {
+    pub root: &'a Path,
+    pub root_uuid: &'a str,
+    pub module: &'a str,
+    pub document: &'a str,
+    pub actor: &'a str,
+    pub comment: &'a str,
+    pub next: &'a str,
+}
+
+fn version_entries<const N: usize>(data: &[u8]) -> Check<Entries<N>> {
+    leaf_entries::<N>(data, true)
+}
+fn number(bytes: &[u8]) -> Check<u64> {
+    need(bytes.len() == 6, "NUMBER")?;
+    let raw = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    need(
+        raw.starts_with('1') && raw.ends_with('0') && raw.bytes().all(|b| b.is_ascii_digit()),
+        "NUMBER",
+    )?;
+    let n = raw[1..11].parse().map_err(|_| "NUMBER")?;
+    need(n > 0, "NUMBER")?;
+    Ok(n)
+}
+fn leaf<R: Read + Seek>(s: &mut Source<R>, ix: &View, slot: usize, width: usize) -> Check<Vec<u8>> {
+    let size = s.page;
+    let start = word(&ix.read(s, slot * 4, 4)?, 0, 4)?;
+    need(start > 0, "DESCRIPTOR")?;
+    let head = ix.read(s, start * size, 6)?;
+    let first = word(&head, 0, 4)?;
+    need(
+        first > 0 && first != start && word(&head, 4, 2)? == width,
+        "INDEX",
+    )?;
+    let raw = ix.read(s, first * size, size)?;
+    need(
+        word(&raw, 0, 2)? == 3 && raw[4..12] == [255; 8],
+        "MULTI_LEAF",
+    )?;
+    Ok(raw)
+}
+fn reconcile(
+    primary: &Entries<22>,
+    secondary: &Entries<6>,
+    max: u64,
+    expected: &[Id],
+) -> Check<Vec<(Id, usize)>> {
+    let mut version_rows = BTreeSet::new();
+    for (version, n) in secondary {
+        let v = number(version)?;
+        need(v <= max && *n > 0 && version_rows.insert((v, *n)), "VERNUM")?;
+    }
+    let mut rows = BTreeSet::new();
+    let mut selected = Vec::new();
+    for (pk, n) in primary {
+        let v = number(&pk[16..])?;
+        need(rows.insert(*n) && version_rows.remove(&(v, *n)), "DISAGREE")?;
+        if v == 2 {
+            selected.push((pk[..16].try_into().map_err(|_| "LENGTH")?, *n));
+        }
+    }
+    need(version_rows.is_empty(), "EXTRA_INDEX")?;
+    let mut ids = selected.iter().map(|v| v.0).collect::<Vec<_>>();
+    ids.sort();
+    let mut allowed = expected.to_vec();
+    allowed.sort();
+    need(
+        ids == allowed && allowed.windows(2).all(|p| p[0] != p[1]),
+        "MEMBERSHIP",
+    )?;
+    Ok(selected)
+}
+fn verify_row(raw: &[u8], id: &Id, v: u64, root: &str) -> Check<()> {
+    need(
+        raw.len() == 597
+            && raw[0] == 0
+            && raw[1..17] == *id
+            && number(&raw[17..23])? == v
+            && number(&raw[23..29])? == v
+            && raw[29..45] != [0; 16]
+            && raw[45..61] == key(root)?
+            && raw[596] == 0,
+        "HISTORY_ROW",
+    )
+}
+fn extract(packed: &[u8]) -> Check<Vec<u8>> {
+    let mut buf = vec![0; 65537];
+    let mut decoder = flate2::Decompress::new(false);
+    let status = decoder
+        .decompress(packed, &mut buf, flate2::FlushDecompress::Finish)
+        .map_err(|_| "PACKED_MODULE")?;
+    let n = decoder.total_out() as usize;
+    need(
+        status == flate2::Status::StreamEnd
+            && decoder.total_in() == packed.len() as u64
+            && (1..=65536).contains(&n),
+        "PACKED_MODULE",
+    )?;
+    resource::module(&buf[..n])
+}
+
+fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
+    let module = scope.module;
+    let [a, _, c] = table(
+        s,
+        "EXTERNALS",
+        json!([
+            "Fields",
+            ["OBJID", "B", 0, 16, 0, "CS"],
+            ["VERNUM", "N", 0, 10, 0, "CS"],
+            ["EXTNAME", "NVC", 0, 128, 0, "CI"],
+            ["EXTVERID", "B", 0, 16, 0, "CS"],
+            ["DATAPACKED", "L", 0, 0, 0, "CS"],
+            ["EXTDATA", "I", 0, 0, 0, "CS"],
+            ["DATAHASH", "B", 1, 20, 0, "CS"]
+        ]),
+        json!([
+            "Indexes",
+            ["PK", 0, ["OBJID", 16], ["VERNUM", 0]],
+            ["EXT", 0, ["OBJID", 16], ["VERNUM", 0], ["EXTNAME", 128]]
+        ]),
+    )?;
+    let data = View::new(s, a)?;
+    let ix = View::new(s, c)?;
+    let by_id = version_entries::<22>(&leaf(s, &ix, 1, 22)?)?;
+    let by_ext = entries::<408>(&leaf(s, &ix, 2, 408)?)?;
+    let id = key(module)?;
+    let mut primary = vec![];
+    let mut secondary = vec![];
+    for (record, row) in by_id {
+        if record[..16] == id && number(&record[16..])? == 2 {
+            primary.push(row);
+        }
+    }
+    for (record, row) in by_ext {
+        if record[..16] == id && number(&record[16..22])? == 2 {
+            secondary.push(row);
+        }
+    }
+    need(
+        primary.len() == 1 && primary == secondary && primary[0] > 0 && data.len % 327 == 0,
+        "EXTERNAL_MATCH",
+    )?;
+    let row = data.read(s, primary[0] * 327, 327)?;
+    let len = word(&row, 23, 2)?;
+    need(
+        row[0] == 0
+            && row[1..17] == id
+            && number(&row[17..23])? == 2
+            && (1..=128).contains(&len)
+            && utf16(&row[25..25 + 2 * len])? == format!("{module}.0")
+            && row[281..297] != [0; 16]
+            && row[297] == 1
+            && row[298..306] == [0; 8]
+            && row[306] == 1
+            && row[307..] != [0; 20],
+        "EXTERNAL_RESOURCE",
+    )?;
+    let address = row[307..]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let path = scope
+        .root
+        .join("fixture-repository/data/objects")
+        .join(&address[..2])
+        .join(&address[2..]);
+    let packed = profile::bounded(&path, 65536)?;
+    let mut key = [0u8; 20];
+    // SAFETY: Windows computes the existing 1C object address over a bounded
+    // slice. The trusted SHA-256 of the unpacked source is checked independently.
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA1_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            packed.as_ptr(),
+            packed.len() as u32,
+            key.as_mut_ptr(),
+            key.len() as u32,
+        )
+    };
+    need(status == 0 && key == row[307..], "EXTERNAL_ADDRESS")?;
+    let text = extract(&packed)?;
+    need(
+        !text.is_empty() && hash(&text) == scope.next,
+        "REPOSITORY_MODULE_DRIFT",
+    )?;
+    need(
+        profile::bounded(&path, 65536)? == packed,
+        "EXTERNAL_CHANGED",
+    )?;
+    Ok(
+        json!({"textBytes":text.len(),"storedModuleSha256":hash(&text),"compressedSha256":hash(&packed)}),
+    )
+}
+
+fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, scope: &Scope) -> Check<String> {
+    let [rows, blobs, index] = table(
+        s,
+        "VERSIONS",
+        json!([
+            "Fields",
+            ["VERNUM", "N", 0, 10, 0, "CS"],
+            ["USERID", "B", 0, 16, 0, "CS"],
+            ["VERDATE", "DT", 0, 0, 0, "CS"],
+            ["PVERSION", "B", 0, 8, 0, "CS"],
+            ["CVERSION", "B", 0, 4, 0, "CS"],
+            ["CODE", "NVC", 1, 256, 0, "CS"],
+            ["COMMENT", "NT", 1, 0, 0, "CI"],
+            ["SNAPSHOTMAKER", "B", 1, 16, 0, "CS"],
+            ["SNAPSHOTCRC", "B", 1, 4, 0, "CS"],
+            ["VERSIONID", "B", 0, 16, 0, "CS"]
+        ]),
+        json!([
+            "Indexes",
+            ["VERSIONID", 0, ["VERSIONID", 16]],
+            ["PK", 0, ["VERNUM", 0]],
+            ["VERDATE", 0, ["VERDATE", 0]]
+        ]),
+    )?;
+    let data = View::new(s, rows)?;
+    let ix = View::new(s, index)?;
+    let items = entries::<6>(&leaf(s, &ix, 2, 6)?)?;
+    need(
+        items.len() == max as usize && data.len == (items.len() + 1) * 604,
+        "REPOSITORY_HEAD",
+    )?;
+    let mut proofs = Vec::new();
+    let mut ids = BTreeSet::new();
+    for (i, (k, n)) in items.iter().enumerate() {
+        let v = i as u64 + 1;
+        need(*n > 0 && number(k)? == v, "REPOSITORY_HEAD")?;
+        let raw = data.read(s, n * 604, 604)?;
+        need(
+            raw[0] == 0
+                && raw[1..7] == *k
+                && raw[588..] != [0; 16]
+                && ids.insert(raw[588..].to_vec()),
+            "REPOSITORY_VERSION_ID",
+        )?;
+        if v == 2 {
+            need(hash(&raw[7..23]) == scope.actor, "REPOSITORY_AUTHOR")?;
+            let length = word(&raw, 562, 4)?;
+            let block = word(&raw, 558, 4)?;
+            need(
+                raw[557] == 1 && block > 0 && (2..=250).contains(&length),
+                "REPOSITORY_COMMENT",
+            )?;
+            let text = View::new(s, blobs)?.read(s, block * 256, length + 6)?;
+            need(
+                word(&text, 0, 4)? == 0
+                    && word(&text, 4, 2)? == length
+                    && utf16(&text[6..])? == scope.comment,
+                "REPOSITORY_COMMENT",
+            )?;
+        }
+        proofs.push(hash(&raw));
+    }
+    Ok(proofs.pop().ok_or("REPOSITORY_HEAD")?)
+}
+pub(crate) fn inspect<R: Read + Seek>(file: &mut R, max: u64, scope: &Scope) -> Check<Value> {
+    need(matches!(max, 1 | 2), "REPOSITORY_HEAD")?;
+    let mut source = Source::new(file)?;
+    let s = &mut source;
+    let version_hash = version(s, max, scope)?;
+    let [a, _, c] = table(
+        s,
+        "HISTORY",
+        json!([
+            "Fields",
+            ["OBJID", "B", 0, 16, 0, "CS"],
+            ["VERNUM", "N", 0, 10, 0, "CS"],
+            ["SELFVERNUM", "N", 0, 10, 0, "CS"],
+            ["OBJVERID", "B", 0, 16, 0, "CS"],
+            ["PARENTID", "B", 0, 16, 0, "CS"],
+            ["OWNERID", "B", 1, 16, 0, "CS"],
+            ["OBJNAME", "NVC", 0, 256, 0, "CI"],
+            ["OBJPOS", "N", 0, 6, 0, "CS"],
+            ["REMOVED", "L", 0, 0, 0, "CS"],
+            ["DATAPACKED", "L", 1, 0, 0, "CS"],
+            ["OBJDATA", "I", 1, 0, 0, "CS"],
+            ["DATAHASH", "B", 1, 20, 0, "CS"]
+        ]),
+        json!([
+            "Indexes",
+            ["PK", 0, ["OBJID", 16], ["VERNUM", 0]],
+            ["VERNUM", 0, ["VERNUM", 0]],
+            ["SELFVERNUM", 0, ["OBJID", 16], ["SELFVERNUM", 0]],
+            ["PARENTID", 0, ["PARENTID", 16], ["VERNUM", 0]]
+        ]),
+    )?;
+    let data = View::new(s, a)?;
+    let ix = View::new(s, c)?;
+    let primary = entries::<22>(&leaf(s, &ix, 1, 22)?)?;
+    let secondary = version_entries::<6>(&leaf(s, &ix, 2, 6)?)?;
+    need(
+        data.len == (primary.len() + 1) * 629 && primary.iter().all(|r| r.1 <= primary.len()),
+        "HISTORY_LENGTH",
+    )?;
+    let expected = if max == 2 {
+        vec![key(scope.module)?]
+    } else {
+        Vec::new()
+    };
+    let actual = reconcile(&primary, &secondary, max, &expected)?;
+
+    let mut checked = 0;
+    let mut baseline = Vec::new();
+    for (uuid, revision) in [(scope.module, max), (scope.document, 1)] {
+        let id = key(uuid)?;
+        let mut seen = 0;
+        for (k, n) in primary.iter().filter(|(k, _)| k[..16] == id) {
+            seen += 1;
+            need(number(&k[16..])? == seen, "BASE")?;
+            let row = data.read(s, n * 629, 597)?;
+            verify_row(&row, &id, seen, scope.root_uuid)?;
+            if seen == 1 {
+                baseline.extend_from_slice(&row);
+            }
+            checked += 1;
+        }
+        need(seen == revision, "REVISION")?;
+    }
+
+    let members = if actual.is_empty() {
+        vec![]
+    } else {
+        vec![scope.module]
+    };
+    let content = if max == 2 {
+        external(s, scope)?
+    } else {
+        Value::Null
+    };
+    Ok(
+        json!({"version":max,"versionRecordSha256":version_hash,"baseHistorySha256":hash(&baseline),"newVersionMembers":members,"historyRows":checked,
+ "authorAndCommentVerified":max==2,"content":content,"read":s.verify()?}),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MODULE: &str = "12345678-9abc-def0-1122-334455667788";
+    const DOCUMENT: &str = "87654321-1234-5678-9876-123456789abc";
+    const ROOT: &str = "99887766-0000-1111-2222-334455667788";
+    #[test]
+    fn rejects_extra_member_disagreement_and_revision_drift() {
+        let one = [16, 0, 0, 0, 0, 16];
+        let two = [16, 0, 0, 0, 0, 32];
+        let module = key(MODULE).unwrap();
+        let doc = key(DOCUMENT).unwrap();
+        let entry = |id: Id, v: [u8; 6], row: usize| {
+            let mut b = [0; 22];
+            b[..16].copy_from_slice(&id);
+            b[16..].copy_from_slice(&v);
+            (b, row)
+        };
+        let mut main = vec![
+            entry(doc, one, 1),
+            entry(module, one, 2),
+            entry(module, two, 3),
+        ];
+        let mut versions = vec![(one, 1), (one, 2), (two, 3)];
+        assert!(reconcile(&main, &versions, 2, &[module]).is_ok());
+        assert!(reconcile(&main, &versions, 1, &[]).is_err());
+        assert_eq!(reconcile(&main, &versions, 2, &[doc]), Err("MEMBERSHIP"));
+        assert_eq!(
+            reconcile(&main, &versions, 2, &[module, doc]),
+            Err("MEMBERSHIP")
+        );
+        versions[2].0 = one;
+        assert_eq!(reconcile(&main, &versions, 2, &[module]), Err("DISAGREE"));
+        versions[2].0 = two;
+        versions.push((two, 4));
+        assert_eq!(
+            reconcile(&main, &versions, 2, &[module]),
+            Err("EXTRA_INDEX")
+        );
+        main.push(entry(doc, two, 4));
+        main.sort();
+        assert_eq!(reconcile(&main, &versions, 2, &[module]), Err("MEMBERSHIP"));
+        assert!(reconcile(&main, &versions, 2, &[module, doc]).is_ok());
+        let mut row = [0; 597];
+        row[1..17].copy_from_slice(&module);
+        row[17..23].copy_from_slice(&two);
+        row[23..29].copy_from_slice(&two);
+        row[29] = 1;
+        row[45..61].copy_from_slice(&key(ROOT).unwrap());
+        assert!(verify_row(&row, &module, 2, ROOT).is_ok());
+        for off in [0, 1, 17, 23, 29, 45, 596] {
+            let mut bad = row;
+            bad[off] ^= 1;
+            assert!(verify_row(&bad, &module, 2, ROOT).is_err());
+        }
+    }
+}

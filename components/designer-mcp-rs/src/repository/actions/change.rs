@@ -1,0 +1,191 @@
+//! A sealed two-file common module payload, plus a four-file comparison set.
+//! Capture, save and commit are distinct operations with independent grants.
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(in crate::repository) struct Change {
+    pub(super) save_id: String,
+    pub(super) commit_id: String,
+    pub(in crate::repository) next_sha256: String,
+    pub(in crate::repository) comment: String,
+}
+impl Change {
+    pub(super) fn validate(&self, p: &Plan) -> Check<()> {
+        let ids = [&p.lock_id, &self.save_id, &self.commit_id];
+        need(
+            ids.iter().all(|v| hex(v, 32))
+                && ids[0] != ids[1]
+                && ids[0] != ids[2]
+                && ids[1] != ids[2]
+                && p.release_id.is_empty(),
+            SCOPE,
+        )?;
+        let bsl = paths(&p.module, &p.document)[1].clone();
+        need(
+            hex(&self.next_sha256, 64)
+                && p.baseline.get(&bsl).is_some_and(|h| *h != self.next_sha256),
+            SCOPE,
+        )?;
+        need(
+            self.comment.trim() == self.comment
+                && self
+                    .comment
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric)
+                && self.comment.encode_utf16().count() <= 120
+                && !self
+                    .comment
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '"' | '\\' | '/' | ';' | '=')),
+            SCOPE,
+        )
+    }
+}
+impl Plan {
+    pub(super) fn change(&self) -> Check<&Change> {
+        self.change.as_ref().ok_or(SCOPE)
+    }
+    pub(super) fn updated(&self) -> Check<BTreeMap<String, String>> {
+        let mut files = self.baseline.clone();
+        let name = &paths(&self.module, &self.document)[1];
+        need(
+            files
+                .insert(name.clone(), self.change()?.next_sha256.clone())
+                .is_some(),
+            SCOPE,
+        )?;
+        Ok(files)
+    }
+    pub(super) fn payload(&self, root: &Path) -> Check<PathBuf> {
+        let dir = root.join("repository-source");
+        let updated = self.updated()?;
+        let [xml, bsl, ..] = paths(&self.module, &self.document);
+        let expected = BTreeMap::from([
+            (xml.clone(), updated[&xml].clone()),
+            (bsl.clone(), updated[&bsl].clone()),
+        ]);
+        exact_files(&dir, &expected).map_err(|_| SOURCE)?;
+        let raw = pinned(&dir.join(&bsl), &updated[&bsl], 32768)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| SOURCE)?;
+        need(
+            text.starts_with('\u{feff}') && text.len() > 3 && !text.contains('\0'),
+            SOURCE,
+        )?;
+        Ok(dir)
+    }
+}
+impl Job<'_> {
+    pub(super) fn check_saved(&self, step: &str) -> Check<()> {
+        if self.action == Action::Commit
+            || matches!(self.action, Action::Save | Action::Get) && step == "after"
+        {
+            exact_files(&self.file(step), &self.plan.updated()?).map_err(|_| SOURCE)
+        } else {
+            self.plan.verify(&self.file(step), &self.reader.p)
+        }
+    }
+    pub(super) fn guard_source(&self, guards: &mut Vec<File>) -> Check<()> {
+        if self.plan.change.is_none() {
+            return Ok(());
+        }
+        let p = &self.reader.p;
+        let base = self.plan.payload(&p.root)?;
+        guards.push(directory(&base)?);
+        let [xml, bsl, ..] = paths(&self.plan.module, &self.plan.document);
+        for path in [base.join(xml), base.join(bsl)] {
+            guards.push(held(&path)?);
+        }
+        self.plan.payload(&p.root)?;
+        Ok(())
+    }
+    pub(super) fn validate_history(
+        &self,
+        before: &Value,
+        post: &Value,
+        final_state: &Value,
+    ) -> Check<()> {
+        let Some(change) = self.plan.change.as_ref() else {
+            return Ok(());
+        };
+        for (row, after) in [(before, false), (post, true), (final_state, true)] {
+            let history = &row["target"]["history"];
+            let published = self.action.version(after) == 2;
+            let target = &self.reader.p.targets[0].object_uuid;
+            need(
+                history["version"] == self.action.version(after)
+                    && history["baseHistorySha256"]
+                        .as_str()
+                        .is_some_and(|h| hex(h, 64))
+                    && history["baseHistorySha256"]
+                        == before["target"]["history"]["baseHistorySha256"]
+                    && history["versionRecordSha256"]
+                        .as_str()
+                        .is_some_and(|h| hex(h, 64)),
+                UNKNOWN,
+            )?;
+            if published {
+                need(
+                    history["newVersionMembers"] == json!([target])
+                        && history["authorAndCommentVerified"] == true
+                        && history["content"]["storedModuleSha256"] == change.next_sha256,
+                    UNKNOWN,
+                )?;
+            } else {
+                need(
+                    history["newVersionMembers"] == json!([])
+                        && history["content"].is_null()
+                        && history["versionRecordSha256"]
+                            == before["target"]["history"]["versionRecordSha256"],
+                    UNKNOWN,
+                )?;
+            }
+        }
+        for k in [
+            "versionRecordSha256",
+            "newVersionMembers",
+            "content",
+            "historyRows",
+        ] {
+            need(
+                post["target"]["history"][k] == final_state["target"]["history"][k],
+                UNKNOWN,
+            )?;
+        }
+        if matches!(self.action, Action::Save | Action::Get) {
+            same_record(before, post, "target")?;
+        }
+        if self.action == Action::Get {
+            for k in [
+                "versionRecordSha256",
+                "newVersionMembers",
+                "content",
+                "historyRows",
+            ] {
+                need(
+                    before["target"]["history"][k] == post["target"]["history"][k],
+                    UNKNOWN,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+impl Reader {
+    pub(crate) fn change_enabled(&self) -> bool {
+        self.p.actions.as_ref().is_some_and(|p| p.change.is_some())
+    }
+    pub(in crate::repository) fn module_version(&self) -> Check<u64> {
+        let Some(plan) = self.p.actions.as_ref().filter(|p| p.change.is_some()) else {
+            return Ok(1);
+        };
+        let job = Job::new(self, plan, Action::Commit);
+        if absent(&job.dir)? {
+            return Ok(1);
+        }
+        let prior = job.prior().map_err(|_| UNKNOWN)?;
+        job.verified(&prior).map_err(|_| UNKNOWN)?;
+        Ok(2)
+    }
+}
