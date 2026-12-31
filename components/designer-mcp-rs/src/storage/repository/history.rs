@@ -201,6 +201,11 @@ fn packed_object(objects: &Path, address_bytes: &[u8]) -> Check<(Vec<u8>, std::p
         .join(&address[..2])
         .join(&address[2..]);
     let packed = profile::bounded(&path, 65536)?;
+    verify_address(&packed,address_bytes)?;
+    Ok((packed,path))
+}
+
+fn verify_address(packed: &[u8], address_bytes: &[u8]) -> Check<()> {
     let mut key = [0u8; 20];
     // SAFETY: Windows computes the existing 1C object address over a bounded
     // slice. Callers independently check the unpacked data or its SHA-256.
@@ -215,8 +220,7 @@ fn packed_object(objects: &Path, address_bytes: &[u8]) -> Check<(Vec<u8>, std::p
             key.len() as u32,
         )
     };
-    need(status == 0 && key == address_bytes, "EXTERNAL_ADDRESS")?;
-    Ok((packed, path))
+    need(status == 0 && key == address_bytes, "EXTERNAL_ADDRESS")
 }
 
 fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
@@ -316,6 +320,12 @@ pub(crate) fn inspect<R: Read + Seek>(file: &mut R, max: u64, scope: &Scope) -> 
 
 type Members = (View, Entries<22>, Vec<(Id, usize)>);
 fn members<R: Read + Seek>(s: &mut Source<R>, max: u64, expected: Vec<Id>) -> Check<Members> {
+    let (data, primary, secondary) = history_index(s)?;
+    let actual = reconcile(&primary, &secondary, max, &expected)?;
+    Ok((data, primary, actual))
+}
+
+fn history_index<R: Read + Seek>(s: &mut Source<R>) -> Check<(View, Entries<22>, Entries<6>)> {
     let [a, _, c] = table(
         s,
         "HISTORY",
@@ -350,8 +360,7 @@ fn members<R: Read + Seek>(s: &mut Source<R>, max: u64, expected: Vec<Id>) -> Ch
         data.len == (primary.len() + 1) * 629 && primary.iter().all(|r| r.1 <= primary.len()),
         "HISTORY_LENGTH",
     )?;
-    let actual = reconcile(&primary, &secondary, max, &expected)?;
-    Ok((data, primary, actual))
+    Ok((data, primary, secondary))
 }
 
 fn inspect_module<R: Read + Seek>(s: &mut Source<R>, max: u64, scope: &Scope, version_hash: String,

@@ -26,7 +26,18 @@ pub(super) struct Binding {
     plan_fingerprint: String,
     #[serde(default, deserialize_with = "resource_scope")]
     resource_hashes: Option<Hashes>,
+    preparation: Option<Preparation>,
     version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Preparation {
+    previous_pack: Option<[String;2]>,
+    capture_sha256: String,
+    previous_version_sha256: String,
+    previous_comment_sha256: Option<String>,
+    previous_resource_hashes: Hashes,
 }
 
 // An omitted map requests a direct comparison. An explicit null, an empty
@@ -62,6 +73,10 @@ fn report_history_only_omission_enables_unpinned_comparison() {
 }
 
 impl Binding {
+    pub(super) fn can_prepare(&self) -> bool {
+        self.preparation.is_some()
+    }
+
     pub(super) fn validate(&self) -> Check<()> {
         let id = self.root.file_name().and_then(|v| v.to_str()).ok_or(AUTHORITY)?;
         need(
@@ -74,6 +89,21 @@ impl Binding {
                     &self.comment_sha256, &self.plan_fingerprint].iter().all(|v| hex(v, 64)),
             AUTHORITY,
         )?;
+        if let Some(p) = &self.preparation {
+            if let Some([id,h]) = &p.previous_pack {
+                need(self.version == 2 && hex(id,40) && hex(h,64),AUTHORITY)?;
+            }
+            need(hex(&p.capture_sha256,64) && hex(&p.previous_version_sha256,64)
+                && self.resource_hashes.as_ref().is_some_and(|pins|
+                    pins.len() == if self.version == 2 { 7 } else { 4 })
+                && p.previous_resource_hashes.len() == (self.version-1) as usize
+                && p.previous_resource_hashes.iter().all(|(name,h)|
+                    uuid(name.strip_suffix(".0").unwrap_or(name)) && hex(h,64))
+                && match &p.previous_comment_sha256 {
+                    Some(h) => self.version == 3 && hex(h,64),
+                    None => self.version == 2,
+                }, AUTHORITY)?;
+        }
         local(&self.root)?;
         let bytes = pinned(&self.root.join("owner.json"), &self.owner_sha256, 4096)?;
         let owner: Value = serde_json::from_slice(&bytes).map_err(|_| AUTHORITY)?;
@@ -86,7 +116,7 @@ impl Binding {
     }
 
     pub(super) fn verify(
-        &self, plan: &Value, fingerprint: &str, recheck: impl FnOnce() -> Check<()>,
+        &self, plan: &Value, fingerprint: &str, prepare: bool, recheck: impl FnOnce() -> Check<()>,
     ) -> Check<Value> {
         self.validate()?;
         need(self.plan_fingerprint == fingerprint
@@ -104,12 +134,25 @@ impl Binding {
             need(database_id(db)? == self.database_id, "REPOSITORY_DATABASE_FILE")?;
             with_held(open("repository/1cv8ddb.1CD")?, |repo| {
                 need(database_id(repo)? == self.repository_id, "REPOSITORY_STORAGE_FILE")?;
-                let proof = report::inspect(db, repo, &report::Request {
+                let request = report::Request {
                     objects: &self.root.join("repository/data/objects"), hashes: &hashes,
                     pins: self.resource_hashes.as_ref(),
                     version: self.version, members: &members, root: &self.root_uuid,
                     actor: &self.actor_sha256, peer: &self.peer_sha256, comment: &self.comment_sha256,
-                })?;
+                };
+                let proof = if prepare {
+                    let p = self.preparation.as_ref().ok_or(AUTHORITY)?;
+                    let before: Hashes = serde_json::from_value(plan["beforeHashes"].clone())
+                        .map_err(|_| SCOPE)?;
+                    report::prepare(db,repo,&request,&report::Baseline {
+                        pack:p.previous_pack.as_ref(),
+                        capture:&p.capture_sha256,head:&p.previous_version_sha256,
+                        comment:p.previous_comment_sha256.as_deref().unwrap_or(""),
+                        resources:&p.previous_resource_hashes,before:&before,
+                    })?
+                } else {
+                    report::inspect(db,repo,&request)?
+                };
                 self.validate()?;
                 recheck()?;
                 Ok(proof)

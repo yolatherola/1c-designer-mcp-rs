@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Подготовка помещения отчёта / Report commit preparation
+
+- [Как подготовить локальный план](components/designer-mcp-rs/README.md) для отчёта с двумя макетами или для новой управляемой формы. Rust сверяет захват, предыдущую версию, новые UUID и содержимое сохранённых ресурсов.
+- The optional preparation profile adds `prepare_repository_commit` for two closed lab fixtures. It checks the existing parent's capture and rejects previously used child IDs. This profile has no commit command.
+
 ### Содержимое отчёта / Saved report resources
 
 - `verify_report_version` сверяет с сохранённой конфигурацией данные обоих макетов или новой формы, включая разметку и модуль. [Условия проверки и контрольные суммы](components/designer-mcp-rs/README.md).

@@ -270,7 +270,7 @@ pub(crate) fn inspect<R: Read + Seek>(
     Ok(result)
 }
 
-fn selected_record<R: Read + Seek>(s: &mut Source<R>, target: &Target) -> Check<Vec<u8>> {
+fn object_index<R: Read + Seek>(s: &mut Source<R>) -> Check<(View, Entries<16>)> {
     let [rows, _, index] = table(
         s,
         "OBJECTS",
@@ -291,7 +291,11 @@ fn selected_record<R: Read + Seek>(s: &mut Source<R>, target: &Target) -> Check<
     )?;
     let data = View::new(s, rows)?;
     need(data.len % 66 == 0, "REPOSITORY_LENGTH")?;
-    let items = pk(s, index)?;
+    Ok((data, pk(s, index)?))
+}
+
+fn selected_record<R: Read + Seek>(s: &mut Source<R>, target: &Target) -> Check<Vec<u8>> {
+    let (data, items) = object_index(s)?;
     let i = items
         .binary_search_by_key(&key(&target.object_uuid)?, |x| x.0)
         .map_err(|_| "REPOSITORY_MISSING")?;

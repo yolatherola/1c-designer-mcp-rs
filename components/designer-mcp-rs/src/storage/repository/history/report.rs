@@ -183,6 +183,216 @@ fn module_bytes(class: &str, stored: &[u8]) -> Check<Vec<u8>> {
     }
 }
 
+fn check_module(
+    member: &Member<'_>, report: &str, data: &[u8], hashes: &BTreeMap<String,String>,
+) -> Check<Option<(String,String)>> {
+    let path = match member.class {
+        REPORT => format!("Reports/{report}/Ext/ObjectModule.bsl"),
+        FORM => {
+            let form = member.selector.rsplit('.').next().ok_or(SCOPE)?;
+            format!("Reports/{report}/Forms/{form}/Ext/Form/Module.bsl")
+        }
+        TEMPLATE => return Ok(None),
+        _ => return Err(SCOPE),
+    };
+    let digest = hash(&module_bytes(member.class,data)?);
+    need(hashes.get(&path) == Some(&digest),"REPOSITORY_MODULE_DRIFT")?;
+    Ok(Some((path,digest)))
+}
+
+// The initial two-entry teaching archive is indexed separately. Only the
+// selected compressed descriptor is read. No full archive read or directory scan.
+const PACK: &str = "REPORT_PARENT_PACK";
+
+fn archive_entry<R: Read + Seek>(source: &mut R, index: &[u8], id: &str, address: &[u8]) -> Check<Vec<u8>> {
+    need(index.len() == 108 && index[..12] == [17,34,51,68,2,0,0,0,2,0,0,0]
+        && index[12..32] < index[40..60], PACK)?;
+    verify_address(&index[..88],&index[88..])?;
+    let tag = index[68..88].iter().map(|b| format!("{b:02x}")).collect::<String>();
+    need(tag == id,PACK)?;
+    let len = source.seek(SeekFrom::End(0)).map_err(|_|PACK)?;
+    need((50..=131120).contains(&len),PACK)?;
+    let mut read = |offset:usize,n:usize| -> Check<Vec<u8>> {
+        need(offset <= len as usize && n <= len as usize-offset,PACK)?;
+        source.seek(SeekFrom::Start(offset as u64)).map_err(|_|PACK)?;
+        let mut bytes = vec![0;n];
+        source.read_exact(&mut bytes).map_err(|_|PACK)?;
+        Ok(bytes)
+    };
+    need(read(0,12)? == [68,51,34,17,1,0,0,0,2,0,0,0]
+        && read(len as usize-20,20)? == index[68..88], PACK)?;
+    let mut parts = [(word(index,32,8)?,&index[12..32]),(word(index,60,8)?,&index[40..60])];
+    parts.sort_by_key(|p| p.0);
+    let mut cursor = 12;
+    let mut selected = None;
+    for (offset,hash) in parts {
+        need(offset == cursor,PACK)?;
+        let n = word(&read(offset,8)?,0,8)?;
+        need((1..=65536).contains(&n),PACK)?;
+        if hash == address {
+            selected = Some(read(offset+8,n)?);
+        }
+        cursor += n+8;
+    }
+    need(cursor == len as usize-20,PACK)?;
+    let bytes = selected.ok_or(PACK)?;
+    verify_address(&bytes,address)?;
+    Ok(bytes)
+}
+
+fn archive(objects: &Path, pack: &[String;2], address: &[u8]) -> Check<Vec<u8>> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let [id,pin] = pack;
+    need(profile::hex(id,40) && profile::hex(pin,64),PACK)?;
+    let base = objects.parent().ok_or(PACK)?.join("pack").join(format!("pack-{id}"));
+    let index = profile::pinned(&base.with_extension("ind"),pin,108)?;
+    let path = base.with_extension("pck");
+    profile::local(&path)?;
+    let file = OpenOptions::new().read(true).share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).map_err(|_|"REPOSITORY_BUSY")?;
+    let mut data = Vec::new();
+    profile::with_held(file,|f| {
+        data = archive_entry(f,&index,id,address)?;
+        Ok(Value::Null)
+    })?;
+    Ok(data)
+}
+
+// Independent startup observations for exactly one existing object.
+pub(crate) struct Baseline<'a> {
+    pub pack: Option<&'a [String;2]>,
+    pub capture: &'a str,
+    pub head: &'a str,
+    pub comment: &'a str,
+    pub resources: &'a BTreeMap<String,String>,
+    pub before: &'a BTreeMap<String,String>,
+}
+
+fn require_owner(row: &[u8], target: &Target, actors: (Id,Id), capture: &str) -> Check<()> {
+    let state = decode(row,target,actors)?;
+    need(state != "foreign", "REPOSITORY_COMMIT_FOREIGN_CAPTURE")?;
+    need(state == "owned", "REPOSITORY_COMMIT_CAPTURE_REQUIRED")?;
+    stamped(row,state)?;
+    need(hash(row) == capture, "REPORT_CAPTURE_DRIFT")
+}
+
+fn absent_members(
+    ids: &BTreeSet<Id>, objects: &Entries<16>, history: &Entries<22>,
+    ext: &Entries<22>, named: &Entries<408>,
+) -> Check<()> {
+    let selected = |bytes:&[u8]| ids.iter().any(|id| bytes[..16] == *id);
+    need(!objects.iter().any(|(k,_)| selected(k))
+        && !history.iter().chain(ext).any(|(k,_)| selected(k))
+        && !named.iter().any(|(k,_)| selected(k)), "REPORT_MEMBER_ALREADY_EXISTS")
+}
+
+fn current_hashes<R: Read + Seek>(
+    s: &mut Source<R>, chosen: &[Member<'_>], q: &Request<'_>,
+) -> Check<BTreeMap<String,String>> {
+    let pins = q.pins.ok_or("REPORT_RESOURCE_PINS_REQUIRED")?;
+    let main = Resources::open(s,q.root)?.main;
+    let report = chosen.first().and_then(|m| m.selector.strip_prefix("Report.")).ok_or(SCOPE)?;
+    let mut verified = BTreeMap::new();
+    for m in chosen {
+        check_saved_names(&main.names,m.uuid,m.class != CONFIG)?;
+        let descriptor = main.inflate(s,m.uuid,65536)?;
+        verified.insert(m.uuid.to_owned(),hash(&descriptor));
+        if m.class != CONFIG {
+            let name = format!("{}.0",m.uuid);
+            let data = main.inflate(s,&name,65536)?;
+            verified.insert(name,hash(&data));
+            check_module(m,report,&data,q.hashes)?;
+        }
+    }
+    need(&verified == pins,"REPORT_RESOURCE_PIN_DRIFT")?;
+    Ok(verified)
+}
+
+// This read never grants a write. A subsequent call starts again from the
+// held files and the original source fingerprint, including the capture row.
+pub(crate) fn prepare<R: Read + Seek>(
+    db: &mut R, repo: &mut R, q: &Request<'_>, baseline: &Baseline<'_>,
+) -> Check<Value> {
+    let chosen = select(q)?;
+    let parent = chosen.iter().find(|m| m.revision == 2).ok_or(SCOPE)?;
+    let id = key(parent.uuid)?;
+    let new_ids = chosen.iter().filter(|m| m.revision == 1)
+        .map(|m| key(m.uuid)).collect::<Check<BTreeSet<_>>>()?;
+    let mut client = Source::new(db)?;
+    let mut s = Source::new(repo)?;
+    let (depot,bound) = linked(&mut client)?;
+    let actors = principal(&mut s,depot,key(q.root)?,bound,q.actor,None,Some(q.peer),true)?;
+    need(hash(&actors.1) == q.peer,"REPOSITORY_PEER")?;
+    let prior = q.version - 1;
+    let head = version(&mut s,prior,q.actor,baseline.comment)?;
+    need(head == baseline.head,"REPORT_HEAD_DRIFT")?;
+    let (table,objects) = object_index(&mut s)?;
+    let mut seen = BTreeSet::new();
+    need(table.len == (objects.len()+1)*66 && objects.iter().all(|(_,n)|
+        *n > 0 && *n <= objects.len() && seen.insert(*n)), "REPORT_OBJECT_INDEX")?;
+    let (data,primary,secondary) = history_index(&mut s)?;
+    let ext = external_index(&mut s)?;
+    need(ext.data.len % 327 == 0,"REPORT_EXTERNAL_INDEX")?;
+    absent_members(&new_ids,&objects,&primary,&ext.by_id,&ext.by_ext)?;
+    let index = objects.binary_search_by_key(&id,|x| x.0).map_err(|_|"REPOSITORY_MISSING")?;
+    let record = table.read(&mut s,objects[index].1*66,66)?;
+    let target = Target { object_uuid:parent.uuid.to_owned(),class_uuid:parent.class.to_owned(),
+        version:1 };
+    require_owner(&record,&target,actors,baseline.capture)?;
+
+    let mut latest = Vec::new();
+    let mut parent_row = None;
+    for (k,n) in &primary {
+        let v = number(&k[16..])?;
+        if v == prior && prior > 1 {
+            latest.push(k[..16].try_into().map_err(|_|SCOPE)?);
+        }
+        if k[..16] == id {
+            need(v == prior && parent_row.replace(*n).is_none(),"REPORT_PARENT_HISTORY")?;
+        }
+    }
+    reconcile(&primary,&secondary,prior,&latest)?;
+    let n = parent_row.ok_or("REPORT_PARENT_HISTORY")?;
+    check_row(&data.read(&mut s,n*629,597)?,parent,prior,1)?;
+    let trailer = data.read(&mut s,n*629+597,32)?;
+    let address = descriptor_address(&trailer)?;
+    let mut files = Vec::new();
+    let packed = if let Some(pack) = baseline.pack {
+        need(prior == 1,PACK)?;
+        archive(q.objects,pack,address)?
+    } else {
+        let (bytes,path) = packed_object(q.objects,address)?;
+        files.push((path,bytes.clone()));
+        bytes
+    };
+    let mut old = BTreeMap::from([(parent.uuid.to_owned(),hash(&inflate_external(&packed)?))]);
+    if let Some(n) = external_row(&ext.by_id,&ext.by_ext,ext.data.len/327,parent,prior)? {
+        let (packed,path) = read_external(&mut s,&ext.data,n,parent.uuid,prior,q.objects)?;
+        let data = inflate_external(&packed)?;
+        let name = parent.selector.strip_prefix("Report.").ok_or(SCOPE)?;
+        check_module(parent,name,&data,baseline.before)?;
+        old.insert(format!("{}.0",parent.uuid),hash(&data));
+        files.push((path,packed));
+    }
+    need(&old == baseline.resources,"REPORT_PARENT_RESOURCE_DRIFT")?;
+    let current = current_hashes(&mut client,&chosen,q)?;
+    if let Some(pack) = baseline.pack {
+        need(archive(q.objects,pack,address)? == packed,"EXTERNAL_CHANGED")?;
+    }
+    for (path,packed) in files {
+        need(profile::bounded(&path,65536)? == packed,"EXTERNAL_CHANGED")?;
+    }
+    Ok(json!({
+        "repositoryVersion":prior,"versionRecordSha256":head,"captureSha256":hash(&record),
+        "existingParent":parent.selector,"capture":"owned","newMembersAbsent":new_ids.len(),
+        "previousResourceHashes":old,"savedResourceHashes":current,"moduleTextVerified":true,
+        "commentSha256":q.comment,"actorSha256":q.actor,"exportedXmlCompared":false,
+        "databaseRead":client.verify()?,"repositoryRead":s.verify()?
+    }))
+}
+
 pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>) -> Check<Value> {
     let chosen = select(q)?;
     let report = chosen.first().and_then(|m| m.selector.strip_prefix("Report.")).ok_or(SCOPE)?;
@@ -233,15 +443,7 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
         let Some(n) = extra else { continue };
         let part = read_external(s,&ext.data,n,member.uuid,q.version,q.objects)?;
         let stored = resources.verify(&mut client,&format!("{}.0",member.uuid),part)?;
-        if matches!(member.class, REPORT | FORM) {
-            let relative = if member.class == REPORT {
-                format!("Reports/{report}/Ext/ObjectModule.bsl")
-            } else {
-                let form = member.selector.rsplit('.').next().ok_or(SCOPE)?;
-                format!("Reports/{report}/Forms/{form}/Ext/Form/Module.bsl")
-            };
-            let digest = hash(&module_bytes(member.class, &stored)?);
-            need(q.hashes.get(&relative) == Some(&digest), "REPOSITORY_MODULE_DRIFT")?;
+        if let Some((relative,digest)) = check_module(&member,report,&stored,q.hashes)? {
             modules.insert(relative, digest);
         }
     }
@@ -346,6 +548,84 @@ mod tests {
         names.push(record(&format!("{CHILD}.1"),4));
         assert!(check_saved_names(&names,CHILD,true).is_err());
         check_saved_names(&names,PARENT,false).unwrap();
+    }
+
+    #[test]
+    fn report_prepare_reads_only_the_requested_archive_record() {
+        fn bytes(s: &str) -> Vec<u8> {
+            s.as_bytes().chunks_exact(2).map(|p|
+                u8::from_str_radix(std::str::from_utf8(p).unwrap(),16).unwrap()).collect()
+        }
+        // Synthetic payloads "red" and "green". The index is in address order.
+        let id = "9909f527d2f87f1e6f46a55d9fba14daab389319";
+        let pack = bytes("44332211010000000200000003000000000000007265640500000000000000677265656e9909f527d2f87f1e6f46a55d9fba14daab389319");
+        let index = bytes(concat!("11223344020000000200000078988010b890ce6f4d2136481f392787ec6d61060c00000000000000bc74f4f071a5a33f00ab88a6d638",
+                                  "5b5e6638b86c17000000000000009909f527d2f87f1e6f46a55d9fba14daab389319298d9424805db4378739b43adf760590c9504314"));
+        let wanted = bytes("78988010b890ce6f4d2136481f392787ec6d6106");
+        let read = |input:&[u8],ix:&[u8],name:&str,address:&[u8]| {
+            archive_entry(&mut std::io::Cursor::new(input),ix,name,address)
+        };
+        assert_eq!(read(&pack,&index,id,&wanted).unwrap(),b"red");
+        for i in [0,4,8,12,20,23,36] {
+            let mut bad = pack.clone();
+            bad[i] ^= 1;
+            assert!(read(&bad,&index,id,&wanted).is_err());
+        }
+        for i in [0,4,8,12,32,40,60,68,88] {
+            let mut bad = index.clone();
+            bad[i] ^= 1;
+            assert!(read(&pack,&bad,id,&wanted).is_err());
+        }
+        let mut unrelated = pack.clone();
+        unrelated[31] ^= 1;
+        assert_eq!(read(&unrelated,&index,id,&wanted).unwrap(),b"red");
+        assert!(read(&pack,&index,id,&[0;20]).is_err());
+        assert!(read(&pack,&index,&"0".repeat(40),&wanted).is_err());
+        assert!(read(&pack[..35],&index,id,&wanted).is_err());
+    }
+
+    #[test]
+    fn report_prepare_distinguishes_owner_peer_free_and_changed_capture() {
+        let target = Target { object_uuid:PARENT.to_owned(),class_uuid:REPORT.to_owned(),version:1 };
+        let actors = (key(CHILD).unwrap(),key(OTHER).unwrap());
+        let mut row = [0;66];
+        row[1..17].copy_from_slice(&key(PARENT).unwrap());
+        row[17..33].copy_from_slice(&key(REPORT).unwrap());
+        row[33..39].copy_from_slice(&[16,0,0,0,0,16]);
+        assert_eq!(require_owner(&row,&target,actors,&hash(&row)),
+            Err("REPOSITORY_COMMIT_CAPTURE_REQUIRED"));
+        row[39..42].fill(1);
+        row[42..58].copy_from_slice(&actors.1);
+        row[58..].copy_from_slice(&[1,32,38,1,1,0,0,0]);
+        assert_eq!(require_owner(&row,&target,actors,&hash(&row)),
+            Err("REPOSITORY_COMMIT_FOREIGN_CAPTURE"));
+        row[42..58].copy_from_slice(&actors.0);
+        let pin = hash(&row);
+        require_owner(&row,&target,actors,&pin).unwrap();
+        row[65] = 1;
+        assert_eq!(require_owner(&row,&target,actors,&pin),Err("REPORT_CAPTURE_DRIFT"));
+        row[38] = 32;
+        assert_eq!(require_owner(&row,&target,actors,&hash(&row)),Err("REPOSITORY_DRIFT"));
+    }
+
+    #[test]
+    fn report_prepare_rejects_reuse_in_any_index_even_without_an_object_record() {
+        let id = key(CHILD).unwrap();
+        let wanted = BTreeSet::from([id,key(OTHER).unwrap()]);
+        let mut versioned = [0;22];
+        let mut named = [0;408];
+        versioned[..16].copy_from_slice(&id);
+        named[..16].copy_from_slice(&id);
+        let existing = vec![(key(PARENT).unwrap(),1)];
+        absent_members(&wanted,&existing,&vec![],&vec![],&vec![]).unwrap();
+        for check in [
+            absent_members(&wanted,&vec![(id,1)],&vec![],&vec![],&vec![]),
+            absent_members(&wanted,&existing,&vec![(versioned,2)],&vec![],&vec![]),
+            absent_members(&wanted,&existing,&vec![],&vec![(versioned,2)],&vec![]),
+            absent_members(&wanted,&existing,&vec![],&vec![],&vec![(named,2)]),
+        ] {
+            assert_eq!(check,Err("REPORT_MEMBER_ALREADY_EXISTS"));
+        }
     }
 
     #[test]

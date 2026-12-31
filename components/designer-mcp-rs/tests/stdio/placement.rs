@@ -110,6 +110,59 @@ impl Drop for Case {
 }
 
 #[test]
+fn placement_prepare_requires_explicit_pins_and_process_local_source() {
+    let c = Case::new(false);
+    let id = "2".repeat(32);
+    let dir = c.dir.join(&id);
+    fs::create_dir(&dir).unwrap();
+    let owner = json!({"kind":"artificial-filedb","id":id,"pid":1,"nonce":"1".repeat(64)});
+    let bytes = serde_json::to_vec(&owner).unwrap();
+    fs::write(dir.join("owner.json"),&bytes).unwrap();
+    let mut profile = c.prepare();
+    let report = "11000000-0000-0000-0000-000000000002";
+    let form = "11000000-0000-0000-0000-000000000003";
+    let mut history = json!({
+        "root":dir,"ownerSha256":hash(&bytes),"databaseId":[1,2],"repositoryId":[1,3],
+        "rootUuid":"11000000-0000-0000-0000-000000000001","version":3,
+        "actorSha256":"a".repeat(64),"peerSha256":"b".repeat(64),
+        "commentSha256":"c".repeat(64),"planFingerprint":"d".repeat(64)});
+    let prepare = "prepare_repository_commit";
+    profile["history"] = history.clone();
+    let mut observer = Client::start(&mut c.launcher(profile.clone()));
+    assert_eq!(observer.rpc("tools/list",json!({}))["result"]["tools"].as_array().unwrap().len(),4);
+    observer.finish();
+    history["resourceHashes"] = json!({
+        (report):"a".repeat(64),(format!("{report}.0")):"b".repeat(64),
+        (form):"c".repeat(64),(format!("{form}.0")):"d".repeat(64)});
+    history["preparation"] = json!({
+        "previousVersionSha256":"1".repeat(64),"previousCommentSha256":"2".repeat(64),
+        "captureSha256":"3".repeat(64),"previousResourceHashes":{
+            (report):"4".repeat(64),(format!("{report}.0")):"5".repeat(64)}});
+    profile["history"] = history;
+    let mut m = Client::start(&mut c.launcher(profile));
+    let listed = m.rpc("tools/list",json!({}));
+    let names = listed["result"]["tools"].as_array().unwrap().iter()
+        .map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(names,["designer_status",PLAN,REQUIRE,"verify_report_version",prepare]);
+    let r = m.call(PLAN,c.request.clone(),false);
+    let req = json!({"sourcePlanOperationId":r["operationId"],"sourceFingerprint":r["fingerprint"]});
+    for (field,v) in [("sourcePlanOperationId",json!("1".repeat(32))),
+        ("sourceFingerprint",json!("2".repeat(64))),("force",json!(true)),
+        ("confirmedRepositoryCommitPermission",json!(true)),("selectors",json!([]))] {
+        let mut bad = req.clone();
+        bad[field] = v;
+        assert_eq!(m.call(prepare,bad,true)["code"],STALE);
+    }
+    let failed = m.call(prepare,req.clone(),true);
+    assert_eq!(failed["code"],"REPORT_HISTORY_PLAN");
+    for key in ["captureAuthorized","commitAuthorized","writeAuthorized","automaticRetry","ready"] {
+        assert_eq!(failed[key],false);
+    }
+    assert_eq!(m.call(prepare,req,true)["code"],STALE);
+    m.finish();
+}
+
+#[test]
 fn placement_report_history_rejects_retargeting_stale_plans_and_drift() {
     let c = Case::new(false);
     let id = "1".repeat(32);

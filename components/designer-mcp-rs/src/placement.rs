@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 pub const PLAN: &str = "plan_report_placement";
 pub const VERIFY: &str = "verify_report_version";
+pub const PREPARE: &str = "prepare_repository_commit";
 const REQUIREMENTS: &str = "capture_requirements";
 pub const TOOLS: [&str; 2] = [PLAN, REQUIREMENTS];
 const PROFILE: &str = "REPORT_PLACEMENT_PROFILE_REJECTED";
@@ -26,6 +27,11 @@ const UNKNOWN: &str = "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN";
 
 pub fn tool(name: &str) -> Option<Tool> {
     let (key, message, schema) = match name {
+        PREPARE => (PREPARE, "Recheck the sealed report, prior version, owner and saved lab resources. Process-local preparation only. No commit permission.",
+            json!({"type":"object","additionalProperties":false,
+                "required":["sourcePlanOperationId","sourceFingerprint"],"properties":{
+                    "sourcePlanOperationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+                    "sourceFingerprint":{"type":"string","pattern":"^[a-f0-9]{64}$"}}})),
         VERIFY => (VERIFY, "Compare exact latest lab version with selected saved Main resources and BSL hashes. No XML export equivalence or write permission.",
             json!({"type":"object","additionalProperties":false,
                 "required":["operationId","fingerprint","nocache"],"properties":{
@@ -260,20 +266,29 @@ impl Reader {
                     "deployBlockedWhileUnknown":true,"localOnly":true,"captureAuthorized":false,
                     "commitAuthorized":false}))
             }
-            VERIFY => {
+            VERIFY | PREPARE => {
                 let history = self.history.as_ref().ok_or(SCOPE)?;
                 let stored = slot.as_ref().ok_or(STALE)?;
-                need(args == json!({"operationId":stored.id,"fingerprint":stored.fingerprint,
-                    "nocache":true}), STALE)?;
+                let prepare = name == PREPARE;
+                let expected = if prepare {
+                    need(history.can_prepare(), SCOPE)?;
+                    json!({"sourcePlanOperationId":stored.id,"sourceFingerprint":stored.fingerprint})
+                } else {
+                    json!({"operationId":stored.id,"fingerprint":stored.fingerprint,"nocache":true})
+                };
+                need(args == expected, STALE)?;
                 let check = || {
                     let (plan, pin, parent) = self.inspect(&stored.request)?;
                     need(pin == stored.fingerprint && parent == stored.parent, DRIFT)?;
                     Ok(plan)
                 };
                 let plan = check()?;
-                let mut out = history.verify(&plan, &stored.fingerprint, || {
+                let mut out = history.verify(&plan, &stored.fingerprint, prepare, || {
                     need(check()? == plan, DRIFT)
                 })?;
+                if prepare {
+                    return prepared(stored,&plan,out,&self.pin);
+                }
                 out["operationId"] = json!(stored.id);
                 out["fingerprint"] = json!(stored.fingerprint);
                 Ok(out)
@@ -286,11 +301,18 @@ impl Reader {
         self.history.is_some()
     }
 
+    pub fn can_prepare(&self) -> bool {
+        self.history.as_ref().is_some_and(version::Binding::can_prepare)
+    }
+
     pub fn status(&self) -> Value {
         let held = self.state.try_lock().map(|s| s.close_unknown).unwrap_or(true);
         let mut tools = TOOLS.to_vec();
         if self.has_history() {
             tools.push(VERIFY);
+        }
+        if self.can_prepare() {
+            tools.push(PREPARE);
         }
         json!({"tools":tools,"localOnly":true,"durable":false,"repository":self.has_history(),
             "closeUnknown":held,"automaticRetry":false})
@@ -313,8 +335,29 @@ impl Reader {
 
     pub fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
         self.checked(name, args).map_err(|code| json!({
+            "writeAuthorized":false,
             "state":if code == UNKNOWN { "NeedsReview" } else { "Failed" },"code":code,
             "diagnosticCode":code,"ready":false,"fingerprint":null,"plan":null,"automaticRetry":false,
             "captureAuthorized":false,"commitAuthorized":false}))
     }
+}
+
+fn prepared(source: &Plan, plan: &Value, proof: Value, profile: &str) -> Check<Value> {
+    let files = plan["savedHashes"].as_object().ok_or(SCOPE)?.iter()
+        .map(|(path,h)| json!({"path":path,"sha256":h})).collect::<Vec<_>>();
+    let mut selectors = source.request.selectors.clone();
+    selectors.sort();
+    let mut item = json!({
+        "executorVersion":"rust-report-preparation-v1",
+        "sourcePlanOperationId":source.id,"sourceFingerprint":source.fingerprint,
+        "files":files,"selectors":selectors,"repositoryObjects":plan["repositoryObjects"],
+        "rootPermission":plan["rootPermission"],"reportMembers":plan["members"],
+        "reviewedSourceBound":false,"profileSha256":profile,"proof":proof
+    });
+    let digest = sha256(&serde_json::to_vec(&item).map_err(|_|SCOPE)?);
+    item["planId"] = json!(&digest[..32]);
+    item["fingerprint"] = json!(digest);
+    Ok(json!({"ready":true,"diagnosticCode":null,"plan":item,"durable":false,
+        "captureAuthorized":false,"commitAuthorized":false,"writeAuthorized":false,
+        "automaticRetry":false}))
 }
