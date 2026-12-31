@@ -4,6 +4,7 @@
 use super::metadata::{self, Route};
 use super::*;
 use rmcp::model::{Tool, ToolAnnotations};
+mod bundle;
 
 const PREPARE: &str = "prepare_change";
 const SAVE: &str = "save_prepared_sources";
@@ -121,9 +122,10 @@ pub(super) fn validate_mode(seed: &Seed) -> Check<()> {
                     "next",
                     "allowSave",
                     "allowUpdate",
+                    "bundle",
                 ],
             )
-            && a["mode"] == "rust-common-v1"
+            && bundle::valid(a)
             && a["uuid"] == seed.install["syntax"]
             && a["initial"] == seed.install["saved"]
             && a["initial"] != a["next"]
@@ -481,7 +483,7 @@ impl Job<'_> {
         pin_json(&self.file("request.json"), &self.request)?;
         Ok(())
     }
-    fn create(&self, f: &Fixture, req: &Value) -> Check<Vec<File>> {
+    fn create(&self, f: &Fixture, req: &Value, source: Option<&Path>) -> Check<Vec<File>> {
         fs::create_dir(&self.root).map_err(|_| UNKNOWN)?;
         let mut guards = vec![directory(&self.root)?];
         need(
@@ -500,7 +502,7 @@ impl Job<'_> {
             for parent in file.ancestors().skip(1).take_while(|p| *p != self.root) {
                 guards.push(directory(parent)?);
             }
-            let proposed = f.root.join(PACKAGE);
+            let proposed = source.map(Path::to_path_buf).unwrap_or_else(|| f.root.join(PACKAGE));
             for p in [&s.xml, &s.bsl] {
                 guards.push(held(&proposed.join(p))?);
             }
@@ -546,6 +548,9 @@ impl Job<'_> {
             self.verify_phase(f, "before")?;
             self.verify_phase(f, "pending")?;
             self.scope.db(r, false)?;
+            // Repeat the inventory check after native preflight. The original
+            // review's file handles remain live in run() across all phases.
+            self.scope.review(&f.root)?;
         }
         let intent = self.file(&format!("{phase}-intent.json"));
         let pin = persist(&intent, self.intent(f, phase)?)?;
@@ -667,9 +672,9 @@ impl Job<'_> {
         }
         Ok(self.plan.receipt(a, &Value::Array(steps), self.scope))
     }
-    fn execute(&self, r: &Route, req: &Value) -> Check<Value> {
+    fn execute(&self, r: &Route, req: &Value, source: Option<&Path>) -> Check<Value> {
         let f = &r.reader.fixture;
-        let _guards = self.create(f, req)?;
+        let _guards = self.create(f, req, source)?;
         for phase in PHASES {
             self.launch(r, phase)?;
             match (phase, self.verify_phase(f, phase)) {
@@ -771,10 +776,16 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
         PREPARE => {
             need(previous.is_none(), REPLAY)?;
             let dir = f.root.join(PACKAGE);
-            need(
-                a == &json!({"objectName":s.name,"expectedUuid":s.uid,"expectedGoldModuleSha256":s.initial,"sourceRoot":dir}),
-                ARG,
-            )?;
+            need(a == &s.arguments(&f.root), ARG)?;
+            if let Some(verified) = s.review(&f.root)? {
+                let source = &verified.review;
+                return Ok(json!({"changeId":plan.id,"fingerprint":plan.stamp,"objectName":s.name,
+                    "kind":"CommonModule","sourceRoot":dir,"bundlePath":source["bundlePath"],
+                    "bundleSha256":source["bundleSha256"],"payload":source["payload"],
+                    "sourceChangeId":source["changeId"],"sourceFingerprint":source["fingerprint"],
+                    "captureObjects":[],"changedObjects":[s.name],"bundleVerified":true,
+                    "baselineVerified":false,"writeAuthorized":false,"automaticRetry":false}));
+            }
             s.package(f)?;
             return Ok(
                 json!({"changeId":plan.id,"fingerprint":plan.stamp,"objectName":s.name,
@@ -787,11 +798,12 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
         PLAN => {
             need(a == &json!({}), ARG)?;
             need(previous.is_some(), PREVIOUS)?;
+            s.review(&f.root)?;
             s.db(r, false)?;
             return Ok(json!({"ready":true,"diagnosticCode":null,"plan":{
                 "planId":plan.id,"fingerprint":plan.stamp,"affectedObjects":[s.name],"alreadyEqual":false,
                 "mainSha256":s.next,"databaseSha256":s.initial,"reportSha256":previous,
-                "executorVersion":"rust-common-v1","baselineKind":"verified-save-receipt",
+                "executorVersion":s.binding["scope"]["mode"],"baselineKind":"verified-save-receipt",
                 "updateMode":"ordinary","schemaVersion":1,"requiresFreshPreflight":true}}));
         }
         SAVE | UPDATE => need(name == plan.kind, PREVIOUS)?,
@@ -799,6 +811,7 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
     }
     plan.validate(a, if plan.update() { s.update } else { s.save })?;
     need(!keys.contains(field(a, "requestKey")?), REPLAY)?;
+    let verified = s.review(&f.root)?;
     if !plan.update() {
         s.package(f)?;
     }
@@ -816,7 +829,8 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
     let _image = held(&f.image)?;
     no_file(&job.root)?;
     metadata::append(&mut r.index, &format!("{} {}", plan.id, job.request)).map_err(|_| UNKNOWN)?;
-    let receipt = job.execute(r, &req).map_err(|e| match e {
+    let source = verified.as_ref().map(|v| v.source.as_path());
+    let receipt = job.execute(r, &req, source).map_err(|e| match e {
         "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN" => e,
         _ => UNKNOWN,
     })?;
@@ -833,7 +847,7 @@ impl Reader {
         let mut reply = result.map_err(|code|{
             let state=match code{
                 "METADATA_ROUTE_BUSY"=>"pending",
-                ARG|DENIED|REPLAY|PREVIOUS|STOPPED|"SESSION_DATABASE_ACCESS"|"CHANGE_COMPLETE"=>"refused",
+                ARG|DENIED|REPLAY|PREVIOUS|STOPPED|"CHANGE_BUNDLE_MISMATCH"|"SESSION_DATABASE_ACCESS"|"CHANGE_COMPLETE"=>"refused",
                 "CHANGE_STATUS_UNAVAILABLE"=>"unavailable",
                 _=>"needs-review"
             };

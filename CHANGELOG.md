@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Сохранение общего модуля / Common module save
+
+Режим `rust-common-bundle-v2` проверяет пакет BSL перед сохранением и обновлением базы. Каждое действие требует отдельного разрешения. Проверку пакета и защиту файлов можно проверить из чистого клона без 1С. Сохранение и обновление проверены на отдельной учебной FileDB 8.3.18 x86. Проверка 8.3.27 x64 ещё предстоит.
+
+The optional `rust-common-bundle-v2` mode verifies a single offline BSL package before each separately authorized step. A standalone test checks file protection and rejects byte drift. Saving and updating require an isolated FileDB, tested on 8.3.18 x86. Verification on 8.3.27 x64 is pending.
+
 ### Индекс вызовов BSL / BSL caller index
 
 Контекст сохранённого текста и редактора использует индекс вызовов каждого модуля. В `saved_refresh_observed` можно выбрать до четырёх модулей по прежним хешам и ревизиям. Из чистого клона доступны тесты точечного обновления и ограничений поиска. Для проверки на сохранённой конфигурации нужен отдельный стенд.
