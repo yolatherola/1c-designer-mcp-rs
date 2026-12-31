@@ -470,8 +470,18 @@ impl Channel {
         let path = PathBuf::from(path);
         let (path, pin, input, output, direct, supervisor) = if read == "--prepared" {
             need(flag == "--owned-editor", "EDITOR_ARGS")?;
-            let direct = wire::host::Direct::private(extra)?;
-            let started = crate::session::bootstrap::start(&path, &pin, write)?;
+            let broker = crate::session::bootstrap::channels::Broker::parse(extra)?;
+            let inherited = if broker.is_none() {
+                Some(wire::host::Direct::private(extra)?)
+            } else {
+                None
+            };
+            let started = crate::session::bootstrap::start(&path, &pin, write, broker)?;
+            let direct = match (inherited, started.pairs) {
+                (Some(direct), None) => direct,
+                (None, Some(pairs)) => wire::host::Direct::local(pairs),
+                _ => return Err("DIRECT_PIPES"),
+            };
             (started.path, started.pin, started.input, started.output, Some(direct), Some(started.supervisor))
         } else {
             let direct = wire::host::Direct::open(flag, read, write, extra)?;

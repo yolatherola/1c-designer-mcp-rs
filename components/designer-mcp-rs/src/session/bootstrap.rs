@@ -1,10 +1,11 @@
 //! Single-use bootstrap for the prepared 13-module laboratory session.
-//! The caller supplies two pins and the helper pipes, never a launch profile,
+//! The caller supplies two pins and a channel mode, never a launch profile,
 //! supervisor PID, target list or command line.
 use super::*;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
+pub(crate) mod channels;
 const MARK: &str = "rust-controller.json";
 
 pub(crate) struct Started {
@@ -13,6 +14,7 @@ pub(crate) struct Started {
     pub(crate) input: File,
     pub(crate) output: File,
     pub(crate) supervisor: Supervisor,
+    pub(crate) pairs: Option<channels::Pairs>,
 }
 
 pub(crate) struct Supervisor {
@@ -21,6 +23,7 @@ pub(crate) struct Supervisor {
     seal: String,
     restored: Value,
     _marker: File,
+    _channels: Option<channels::Lease>,
 }
 
 struct Plan {
@@ -46,7 +49,8 @@ fn mode(install: &Value) -> Check<()> {
 }
 
 fn unused(root: &Path) -> Check<()> {
-    for name in [MARK, "rust-controller.publishing", "launch.publishing",
+    for name in [MARK, "rust-controller.publishing", "rust-channels.json",
+        "rust-channels.publishing", "launch.publishing",
         "launch.json", "serve-runtime.json", "retained.json", "serve-modules.json"] {
         no_file(&root.join(name))?;
     }
@@ -136,7 +140,8 @@ fn child_birth(child: &Child) -> Check<String> {
     Ok(format!("{:08x}{:08x}", t.dwHighDateTime, t.dwLowDateTime))
 }
 
-pub(crate) fn start(path: &Path, seal: &str, prepared: &OsString) -> Check<Started> {
+pub(crate) fn start(path: &Path, seal: &str, prepared: &OsString,
+    broker: Option<channels::Broker>) -> Check<Started> {
     let Plan { root, exe, guard, mut profile, .. } = Plan::open(path, seal, prepared)?;
     let system = std::env::var_os("SystemRoot").ok_or("BOOTSTRAP_SYSTEM")?;
     let _image = lock(&exe, &guard)?;
@@ -145,6 +150,12 @@ pub(crate) fn start(path: &Path, seal: &str, prepared: &OsString) -> Check<Start
     let marker_pin = publish_signal(&marker, data)?;
     let marker = lock(&marker, &marker_pin)?;
     // From this point even a failed start consumes the attempt.
+    let (pairs, lease) = if let Some(broker) = broker {
+        let (pairs, lease) = broker.connect(&root, &marker_pin)?;
+        (Some(pairs), Some(lease))
+    } else {
+        (None, None)
+    };
     let mut child = Command::new(&exe)
         .arg("--supervise-owned").arg(path).arg("--sha256").arg(seal)
         .current_dir(&root).env_clear().env("SystemRoot", system)
@@ -163,8 +174,9 @@ pub(crate) fn start(path: &Path, seal: &str, prepared: &OsString) -> Check<Start
     let pin = publish_signal(&path, profile)?;
     let input = File::from(OwnedHandle::from(child.stdout.take().ok_or("BOOTSTRAP_OUTPUT")?));
     let output = File::from(OwnedHandle::from(child.stdin.take().ok_or("BOOTSTRAP_INPUT")?));
-    let supervisor = Supervisor { child, root, seal: seal.to_owned(), restored, _marker: marker };
-    Ok(Started { path, pin, input, output, supervisor })
+    let supervisor = Supervisor { child, root, seal: seal.to_owned(), restored,
+        _marker: marker, _channels: lease };
+    Ok(Started { path, pin, input, output, supervisor, pairs })
 }
 
 fn terminal(proof: &Value, seal: &str, restored: &Value) -> Check<()> {

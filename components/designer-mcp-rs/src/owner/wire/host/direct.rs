@@ -1,4 +1,4 @@
-//! Three single-use stdio pairs inherited at process creation. The service
+//! Three single-use stdio pairs inherited or created locally. The service
 //! launches the existing helper but never handles a source-bearing frame.
 use super::*;
 use crate::session::dispatch::{FrameProof, Gate};
@@ -94,6 +94,10 @@ impl Connected {
 }
 
 impl Direct {
+    pub(in crate::owner) fn local(pairs: [(File, File); 3]) -> Self {
+        Self { available: pairs.into(), active: None }
+    }
+
     // The managed launcher owns the control channel. Only the six external
     // helper endpoints cross the process boundary, each exactly once.
     pub(in crate::owner) fn private(extra: &[OsString]) -> Check<Self> {

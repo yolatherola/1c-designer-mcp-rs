@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Каналы учебного редактора / Local editor channels
+
+В режиме `--local-stdio` Rust создаёт три пары каналов, проверяет владельца и пробный обмен до запуска учебного редактора. Передача шести дополнительных дескрипторов не требуется. Тесты каналов доступны без 1С. Для редактора нужен отдельный стенд 8.3.18.1208 x86 с внешним клиентом.
+
+Rust now offers three local pipe pairs with peer and round-trip checks before the laboratory editor starts. No extra inherited handles are required in this mode. Pipe tests run without 1C. A live trial still requires the separate 8.3.18.1208 x86 fixture and broker.
+
 ### Проверка сохранённого XML / Report content verification
 
 - Rust сравнивает прочитанный пакет с предложенными свойствами, формой и макетами до разрешения помещения. В чистом клоне тесты сравнения работают без 1С.
