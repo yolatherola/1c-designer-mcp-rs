@@ -1,6 +1,7 @@
 //! Single owner for each attachment to our own synthetic editor.
 //! Dropping the owner on an error deliberately leaves the on-disk lease intact.
 use super::*;
+use super::dispatch::{FrameDigest, FrameProof};
 use std::io::{Read, Seek};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
@@ -163,7 +164,7 @@ pub(super) struct Client {
     current: Option<Held>,
     lease: Option<Held>,
     entries: Vec<Value>,
-    frames: Vec<Value>,
+    frames: Vec<FrameProof>,
 }
 
 impl Client {
@@ -322,7 +323,7 @@ impl Client {
                 && row["sequence"] == seq,
             "HOST_ORDER",
         )?;
-        self.frames.push(row.clone());
+        self.frames.push(FrameProof::parse(row)?);
         Ok(())
     }
 
@@ -378,24 +379,21 @@ impl Client {
 
 // Rebuild the dispatched intent from each immutable completed command. Private
 // message IDs also count the attachment and the confirmation after each edit.
-fn verify_frames(stage: &Path, frames: &[Value], seq: u64) -> Check<()> {
+fn verify_frames(stage: &Path, frames: &[FrameProof], seq: u64) -> Check<()> {
     need(seq <= 117 && seq == frames.len() as u64, "HOST_COUNT")?;
     let mut extra = 1;
     let mut unique = BTreeSet::new();
     for (offset, frame) in frames.iter().enumerate() {
-        let n = offset + 1;
+        let n = offset as u64 + 1;
         need(
-            frame["id"] == n + extra
-                && frame["sequence"] == n
-                && frame.as_object().is_some_and(|o| o.len() == 6),
+            frame.id == n + extra && frame.sequence == n,
             "HOST_ORDER",
         )?;
-        for key in ["request", "response", "frame", "pending"] {
-            let hash = field(frame, key)?;
-            need(
-                hex(hash, 64) && unique.insert((key, hash)),
-                "HOST_DUPLICATE",
-            )?;
+        for (key, hash) in [frame.request, frame.response, frame.frame, frame.pending]
+            .into_iter()
+            .enumerate()
+        {
+            need(unique.insert((key, hash)), "HOST_DUPLICATE")?;
         }
         let mut row = parse(&bounded(&stage.join(format!("command-{n:06}.json")), MAX)?)?;
         need(
@@ -418,7 +416,7 @@ fn verify_frames(stage: &Path, frames: &[Value], seq: u64) -> Check<()> {
             map.remove(k).ok_or("HOST_RECEIPT")?;
         }
         let bytes = serde_json::to_vec(&row).map_err(|_| "HOST_RECEIPT")?;
-        need(frame["pending"] == sha256(&bytes), "HOST_INTENT")?;
+        need(frame.pending == FrameDigest::parse(&sha256(&bytes))?, "HOST_INTENT")?;
     }
     Ok(())
 }
@@ -434,11 +432,7 @@ pub(super) fn receipt(scope: &Scope) -> Check<String> {
     let rows = record["sessions"].as_array().ok_or("CLIENT_SESSIONS")?;
     let mut expected = json!({"launch":scope.pin,"server":start["server"],"sessions":rows});
     if scope.host_codec {
-        verify_frames(
-            &scope.stage,
-            record["frames"].as_array().ok_or("HOST_FRAMES")?,
-            seq,
-        )?;
+        verify_frames(&scope.stage, &FrameProof::list(&record["frames"])?, seq)?;
         expected["frames"] = record["frames"].clone();
     }
     need(
@@ -482,6 +476,45 @@ mod tests {
         fs::create_dir(&d).unwrap();
         d
     }
+    #[test]
+    fn frame_proofs_check_order_duplicates_and_original_intent() {
+        let d = dir();
+        let mut rows = Vec::new();
+        for n in 1..=2 {
+            let mut action = json!({"sequence":n,"operation":1,"state":"dispatched"});
+            let pending = sha256(&serde_json::to_vec(&action).unwrap());
+            action["state"] = json!("completed");
+            for k in [
+                "code", "sourceSha256", "sourceWrites", "captureVersion", "beforeFlags", "afterFlags",
+            ] {
+                action[k] = json!(0);
+            }
+            persist(&d.join(format!("command-{n:06}.json")), action).unwrap();
+            rows.push(json!({"id":n+1,"sequence":n,"request":format!("{n:064x}"),
+                "response":format!("{:064x}",n+1),"frame":format!("{:064x}",n+2),"pending":pending}));
+        }
+        let verify = |rows: &[Value]| {
+            verify_frames(&d, &FrameProof::list(&json!(rows))?, 2)
+        };
+        // Same digest in two different roles is legal. Within one role it is not.
+        verify(&rows).unwrap();
+        for k in ["request", "response", "frame", "pending"] {
+            let mut damaged = rows.clone();
+            damaged[1][k] = rows[0][k].clone();
+            assert_eq!(verify(&damaged), Err("HOST_DUPLICATE"));
+        }
+        let mut changed = rows.clone();
+        changed[0]["pending"] = json!("a".repeat(64));
+        assert_eq!(verify(&changed), Err("HOST_INTENT"));
+        assert_eq!(verify(&rows[0..1]), Err("HOST_COUNT"));
+        rows.swap(0, 1);
+        assert_eq!(verify(&rows), Err("HOST_ORDER"));
+        for n in 1..=2 {
+            fs::remove_file(d.join(format!("command-{n:06}.json"))).unwrap();
+        }
+        fs::remove_dir(d).unwrap();
+    }
+
     #[test]
     fn foreign_and_unfinished_leases_are_never_removed() {
         let d = dir();

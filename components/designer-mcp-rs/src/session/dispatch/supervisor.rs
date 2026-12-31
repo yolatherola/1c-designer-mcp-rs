@@ -119,7 +119,7 @@ struct Controller {
     gate: Gate,
     server: Process,
     helper: Option<(Value, Process)>,
-    frames: Vec<Value>,
+    frames: Vec<FrameProof>,
     flags: BTreeMap<String, Value>,
     operations: Vec<String>,
     last: Option<Value>,
@@ -257,10 +257,10 @@ impl Controller {
         )?;
         g.accept(&job, r)?;
         let a = &job["arguments"];
-        self.frames.push(
-            json!({"id":g.serial,"sequence":n,"request":request,"response":ack["response"],
+        self.frames.push(FrameProof::parse(
+            &json!({"id":g.serial,"sequence":n,"request":request,"response":ack["response"],
             "frame":a["frame"],"pending":a["pending"]}),
-        );
+        )?);
         let mut result = json!({"sequence":n});
         if name == DETACH {
             need(process.wait(10000)?, "SUPERVISOR_EXIT")?;
@@ -343,7 +343,7 @@ impl Controller {
         let outbound: Vec<_> = self
             .frames
             .iter()
-            .map(|f| json!({"sequence":f["sequence"],"frame":f["frame"],"pending":f["pending"]}))
+            .map(|f| json!({"sequence":f.sequence,"frame":f.frame,"pending":f.pending}))
             .collect();
         persist(&root.join("outbound.json"), json!(outbound))?;
         persist(

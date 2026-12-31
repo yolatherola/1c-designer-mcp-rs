@@ -4,6 +4,9 @@ use super::*;
 use crate::editor::{ATTACH, DETACH, EDIT, READ};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+mod frames;
+pub(super) use frames::Digest as FrameDigest;
+pub(crate) use frames::FrameProof;
 pub(crate) mod supervisor;
 pub(super) const DIR: &str = "rust-dispatch";
 pub(super) const STDIO: &str = "rust-stdio";
@@ -12,13 +15,13 @@ pub(super) fn transport_record(
     launch: &str,
     lease: &str,
     host: &Value,
-    frames: &[Value],
+    frames: &[FrameProof],
 ) -> Check<Value> {
     need(!frames.is_empty() && frames.len() <= 63, "STDIO_COUNT")?;
     let raw = serde_json::to_vec(frames).map_err(|_| "STDIO_FRAMES")?;
     Ok(
         json!({"launch":launch,"lease":lease,"host":host,"frames":sha256(&raw),
- "first":frames[0]["sequence"],"last":frames[frames.len()-1]["sequence"],"count":frames.len(),
+ "first":frames[0].sequence,"last":frames[frames.len()-1].sequence,"count":frames.len(),
  "requestBytes":frames.len()*(1_049_100/3*4+br#"{"action":"exchange","packet":""}"#.len()+1),
  "responseBytes":frames.len()*(1_049_100/3*4+br#"{"packet":""}"#.len()+2)}),
     )
@@ -65,7 +68,7 @@ impl Gate {
         hello["reconnect"] = json!(n != 1);
         Ok((child, hello))
     }
-    pub(crate) fn record_direct(&self, host: &Value, frames: &[Value]) -> Check<()> {
+    pub(crate) fn record_direct(&self, host: &Value, frames: &[FrameProof]) -> Check<()> {
         let n = self.leases.len();
         let rec = transport_record(
             &self.scope.pin,
@@ -89,7 +92,7 @@ impl Gate {
 pub(super) fn review_stdio(scope: &Scope, record: &Value) -> Check<()> {
     let mut files = BTreeMap::new();
     let mut first = 0;
-    let frames = record["frames"].as_array().ok_or("STDIO_FRAMES")?;
+    let frames = FrameProof::list(&record["frames"])?;
     for (i, s) in record["sessions"]
         .as_array()
         .ok_or("STDIO_SESSIONS")?

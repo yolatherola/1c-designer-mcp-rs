@@ -1,7 +1,7 @@
 //! Three single-use stdio pairs inherited at process creation. The service
 //! launches the existing helper but never handles a source-bearing frame.
 use super::*;
-use crate::session::dispatch::Gate;
+use crate::session::dispatch::{FrameProof, Gate};
 use std::collections::{BTreeSet, VecDeque};
 
 pub(in crate::owner) struct Direct {
@@ -11,7 +11,7 @@ pub(in crate::owner) struct Direct {
 struct Connected {
     process: Process,
     host: Value,
-    frames: Vec<Value>,
+    frames: Vec<FrameProof>,
     tx: SyncSender<(Vec<u8>, u64)>,
     rx: Receiver<Check<Vec<u8>>>,
 }
@@ -163,7 +163,8 @@ impl Direct {
     pub(super) fn completed(&mut self, proof: &Value, detach: bool, g: &Gate) -> Check<()> {
         let link = self.active.as_mut().ok_or("DIRECT_INACTIVE")?;
         link.process.verify()?;
-        link.frames.push(proof.clone());
+        need(link.frames.len() < 63, "STDIO_COUNT")?;
+        link.frames.push(FrameProof::parse(proof)?);
         if detach {
             check_status(
                 &link.roundtrip(b"{\"action\":\"dispose\"}\n".to_vec(), 128, 10)?,

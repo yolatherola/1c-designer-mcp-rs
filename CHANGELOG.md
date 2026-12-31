@@ -1,5 +1,12 @@
 # История изменений / Changelog
 
+## 2027-01-01
+
+### Подтверждения обмена с редактором / Editor transport receipts
+
+- В памяти каждое подтверждение занимает 144 байта. Формат JSON и порядок полей сохранены. Тесты `frame_proofs_` работают без 1С. Сквозная проверка в редакторе требует отдельного стенда.
+- Each receipt takes 144 bytes in memory. JSON format and field order are unchanged. Run `frame_proofs_` without 1C. End-to-end editor tests require a separate fixture.
+
 ## 2026-12-31
 
 ### Проверка исходников редактора / Editor source verification
