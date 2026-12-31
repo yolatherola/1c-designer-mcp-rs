@@ -1,0 +1,280 @@
+//! Offline placement plans for explicitly pinned before/saved packages.
+//! This profile has no repository connection or write operations.
+mod xml;
+use crate::profile::{hex, local, pinned, review};
+use crate::resource::{Check, need};
+use designer_mcp::sha256;
+use rmcp::model::{Tool, ToolAnnotations};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const PLAN: &str = "plan_report_placement";
+const REQUIREMENTS: &str = "capture_requirements";
+pub const TOOLS: [&str; 2] = [PLAN, REQUIREMENTS];
+const PROFILE: &str = "REPORT_PLACEMENT_PROFILE_REJECTED";
+const SCOPE: &str = "REPOSITORY_COMMIT_REPORT_SCOPE_REJECTED";
+const ROOT: &str = "REPOSITORY_COMMIT_ROOT_PERMISSION_REQUIRED";
+const DRIFT: &str = "REPORT_PLACEMENT_SOURCE_DRIFT";
+const STALE: &str = "REPORT_PLACEMENT_UNKNOWN_OPERATION";
+const UNKNOWN: &str = "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN";
+
+pub fn tool(name: &str) -> Option<Tool> {
+    let (key, message, schema) = match name {
+        PLAN => (PLAN, "Check two pinned saved report packages and retain a process-local plan. No capture, import or commit.",
+            json!({"type":"object","additionalProperties":false,
+                "required":["beforeRoot","savedRoot","selectors"],"properties":{
+                    "beforeRoot":{"type":"string"},"savedRoot":{"type":"string"},
+                    "confirmedRootPermission":{"type":"boolean"},
+                    "selectors":{"type":"array","minItems":2,"maxItems":4,"uniqueItems":true,
+                        "items":{"type":"string","maxLength":280}}}})),
+        REQUIREMENTS => (REQUIREMENTS, "Recheck the current local plan and list the existing parent. Never grants capture or commit permission.",
+            json!({"type":"object","additionalProperties":false,"required":["operationId"],
+                "properties":{"operationId":{"type":"string","pattern":"^[a-f0-9]{32}$"}}})),
+        _ => return None,
+    };
+    Some(Tool::new(key, message, schema.as_object()?.clone()).with_annotations(
+        ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(false),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    path: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Profile {
+    schema_version: u32,
+    before_root: String,
+    saved_root: String,
+    before: Vec<Entry>,
+    saved: Vec<Entry>,
+    #[serde(default)]
+    allow_root: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Request {
+    before_root: String,
+    saved_root: String,
+    selectors: Vec<String>,
+    #[serde(default)]
+    confirmed_root_permission: bool,
+}
+
+type Hashes = BTreeMap<String, String>;
+type Files = BTreeMap<String, Vec<u8>>;
+
+struct Package {
+    dir: PathBuf,
+    pins: Hashes,
+    directories: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn component(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    !stem.is_empty() && !s.ends_with(['.', ' ']) && s.len() <= 512
+        && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+        && !matches!(stem.trim_end(), "CON" | "NUL" | "AUX" | "PRN")
+        && !stem.strip_prefix("COM").is_some_and(device)
+        && !stem.strip_prefix("LPT").is_some_and(device)
+}
+
+fn device(s: &str) -> bool {
+    let s = s.trim_end();
+    s.chars().count() == 1 && s.chars().all(char::is_numeric)
+}
+
+fn directory(root: &Path, label: &str) -> Check<PathBuf> {
+    let suffix = label.strip_prefix("artifacts/").ok_or(PROFILE)?;
+    need(suffix.len() <= 512 && suffix.split('/').count() <= 8 && suffix.split('/').all(component), PROFILE)?;
+    Ok(root.join(suffix))
+}
+
+impl Package {
+    fn new(dir: PathBuf, files: Vec<Entry>) -> Check<Self> {
+        need((1..=11).contains(&files.len()), PROFILE)?;
+        let mut pins = Hashes::new();
+        let mut unique = BTreeSet::new();
+        let mut directories = BTreeMap::<String, BTreeSet<String>>::new();
+        for entry in files {
+            let path = entry.path;
+            need(hex(&entry.sha256, 64) && path.len() <= 1024 && path.split('/').count() <= 8
+                && path.split('/').all(component) && unique.insert(path.to_lowercase()), PROFILE)?;
+            let mut prefix = String::new();
+            for part in path.split('/') {
+                directories.entry(prefix.clone()).or_default().insert(part.into());
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+            }
+            pins.insert(path, entry.sha256);
+        }
+        Ok(Self { dir, pins, directories })
+    }
+
+    fn inventory(&self) -> Check<()> {
+        for (prefix, expected) in &self.directories {
+            let dir = self.dir.join(prefix);
+            local(&dir)?;
+            let mut found = BTreeSet::new();
+            for entry in std::fs::read_dir(dir).map_err(|_| DRIFT)? {
+                let item = entry.map_err(|_| DRIFT)?;
+                let name = item.file_name().into_string().map_err(|_| DRIFT)?;
+                need(expected.contains(&name) && found.insert(name), DRIFT)?;
+                local(&item.path())?;
+            }
+            need(found == *expected, DRIFT)?;
+        }
+        Ok(())
+    }
+
+    fn load(&self) -> Check<Files> {
+        self.inventory()?;
+        let mut files = Files::new();
+        for (key, pin) in &self.pins {
+            let bytes = pinned(&self.dir.join(key), pin, 16 * 1024 * 1024).map_err(|_| DRIFT)?;
+            files.insert(key.clone(), bytes);
+        }
+        Ok(files)
+    }
+}
+
+struct Plan {
+    request: Request,
+    id: String,
+    fingerprint: String,
+    parent: String,
+}
+
+#[derive(Default)]
+struct State {
+    plan: Option<Plan>,
+    close_unknown: bool,
+}
+
+pub struct Reader {
+    path: PathBuf,
+    pin: String,
+    before: Package,
+    saved: Package,
+    labels: (String, String),
+    allow_root: bool,
+    state: Mutex<State>,
+}
+
+impl Reader {
+    pub fn open(args: &[OsString]) -> Check<Self> {
+        need(args.len() == 4 && args[0] == "--report-placement" && args[2] == "--sha256", PROFILE)?;
+        let path = PathBuf::from(&args[1]);
+        let pin = args[3].to_str().filter(|s| hex(s, 64)).ok_or(PROFILE)?.to_owned();
+        local(&path)?;
+        let root = path.parent().ok_or(PROFILE)?;
+        need(root.file_name().is_some_and(|s| s == "artifacts"), PROFILE)?;
+        let raw = pinned(&path, &pin, 65536)?;
+        let p: Profile = serde_json::from_slice(&raw).map_err(|_| PROFILE)?;
+        let first = directory(root, &p.before_root)?;
+        let second = directory(root, &p.saved_root)?;
+        let a = PathBuf::from(p.before_root.to_lowercase());
+        let b = PathBuf::from(p.saved_root.to_lowercase());
+        need(p.schema_version == 1 && !a.starts_with(&b) && !b.starts_with(&a), PROFILE)?;
+        Ok(Self {
+            path, pin, before: Package::new(first, p.before)?, saved: Package::new(second, p.saved)?,
+            labels: (p.before_root, p.saved_root), allow_root: p.allow_root, state: Mutex::default(),
+        })
+    }
+
+    fn inspect(&self, req: &Request) -> Check<(Value, String, String)> {
+        let root = req.selectors.iter().any(|s| s == "Configuration");
+        need(!root || self.allow_root && req.confirmed_root_permission, ROOT)?;
+        need(req.before_root == self.labels.0 && req.saved_root == self.labels.1
+            && req.selectors.len() == if root { 4 } else { 2 }, SCOPE)?;
+        review::scoped(self.path.parent().ok_or(PROFILE)?, || {
+            pinned(&self.path, &self.pin, 65536).map_err(|_| DRIFT)?;
+            let before = self.before.load()?;
+            let saved = self.saved.load()?;
+            let (parent, members) = xml::inspect(&before, &saved, &req.selectors, root)?;
+            let plan = json!({
+                "kind":"report-placement-plan","placementOnly":true,"durable":false,
+                "repositoryObjects":[parent],"members":members,"rootPermission":root,
+                "beforeRoot":req.before_root,"savedRoot":req.saved_root,
+                "beforeHashes":self.before.pins,"savedHashes":self.saved.pins,
+                "changedFiles":self.saved.pins.keys().collect::<Vec<_>>(),
+                "captureAuthorized":false,"commitAuthorized":false
+            });
+            let fingerprint = sha256(&serde_json::to_vec(&plan).map_err(|_| SCOPE)?);
+            self.before.inventory()?;
+            self.saved.inventory()?;
+            Ok((plan, fingerprint, parent))
+        })
+    }
+
+    fn execute(&self, slot: &mut Option<Plan>, name: &str, args: Value) -> Check<Value> {
+        match name {
+            PLAN => {
+                let request = serde_json::from_value(args).map_err(|_| SCOPE)?;
+                let (plan, fingerprint, parent) = self.inspect(&request)?;
+                if slot.is_none() {
+                    let id = format!("{:032x}", windows::core::GUID::new().map_err(|_| PROFILE)?.to_u128());
+                    *slot = Some(Plan { request, id, fingerprint: fingerprint.clone(), parent });
+                }
+                let stored = slot.as_ref().ok_or(STALE)?;
+                need(stored.fingerprint == fingerprint, DRIFT)?;
+                Ok(json!({"state":"Succeeded","operationId":stored.id,"fingerprint":fingerprint,
+                    "plan":plan,"diagnosticCode":null,"message":null}))
+            }
+            REQUIREMENTS => {
+                let stored = slot.as_ref().ok_or(STALE)?;
+                need(args == json!({"operationId":stored.id}), STALE)?;
+                let (_, fingerprint, parent) = self.inspect(&stored.request)?;
+                need(fingerprint == stored.fingerprint && parent == stored.parent, DRIFT)?;
+                Ok(json!({"operationId":stored.id,"ready":true,"diagnosticCode":null,
+                    "planName":"report-placement-plan","fingerprint":fingerprint,
+                    "repositoryObjects":[parent],"initialStatus":"unverified",
+                    "objectStates":[{"repositoryObject":parent,"status":"unverified",
+                        "acknowledgedUtc":null,"evidence":null}],
+                    "acceptedEvidence":[],"requiredPermission":"capture","nextAction":"verify_repository_owner",
+                    "deployBlockedWhileUnknown":true,"localOnly":true,"captureAuthorized":false,
+                    "commitAuthorized":false}))
+            }
+            _ => Err(SCOPE),
+        }
+    }
+
+    pub fn status(&self) -> Value {
+        let held = self.state.try_lock().map(|s| s.close_unknown).unwrap_or(true);
+        json!({"tools":TOOLS,"localOnly":true,"durable":false,"repository":false,
+            "closeUnknown":held,"automaticRetry":false})
+    }
+
+    fn checked(&self, name: &str, args: Value) -> Check<Value> {
+        let mut state = self.state.try_lock().map_err(|_| "REPORT_PLACEMENT_BUSY")?;
+        need(!state.close_unknown, UNKNOWN)?;
+        let result = self.execute(&mut state.plan, name, args);
+        if let Err(code) = result {
+            if !matches!(code, STALE | ROOT | SCOPE) {
+                state.plan = None;
+            }
+            if code == UNKNOWN {
+                state.close_unknown = true;
+            }
+        }
+        result
+    }
+
+    pub fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
+        self.checked(name, args).map_err(|code| json!({
+            "state":if code == UNKNOWN { "NeedsReview" } else { "Failed" },"code":code,
+            "diagnosticCode":code,"ready":false,"fingerprint":null,"plan":null,"automaticRetry":false,
+            "captureAuthorized":false,"commitAuthorized":false}))
+    }
+}

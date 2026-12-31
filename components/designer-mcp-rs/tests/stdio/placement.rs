@@ -1,0 +1,271 @@
+//! Offline placement fixtures. These tests never launch 1C or open a repository.
+use super::{Client, command, env, fs, hash, json, PathBuf, Value};
+use std::collections::BTreeMap;
+
+const PLAN: &str = "plan_report_placement";
+const REQUIRE: &str = "capture_requirements";
+const ROOT: &str = "REPOSITORY_COMMIT_ROOT_PERMISSION_REQUIRED";
+const SCOPE: &str = "REPOSITORY_COMMIT_REPORT_SCOPE_REJECTED";
+const DRIFT: &str = "REPORT_PLACEMENT_SOURCE_DRIFT";
+const STALE: &str = "REPORT_PLACEMENT_UNKNOWN_OPERATION";
+const OWNER: &str = "Reports/Пример.xml";
+const MODULE: &str = "Reports/Пример/Ext/ObjectModule.bsl";
+const DESC: &str = "Reports/Пример/Forms/Основная.xml";
+const FORM: &str = "Report.Пример.Form.Основная";
+const CONF: &str = "Configuration.xml";
+type Files = BTreeMap<String, String>;
+
+fn xml(kind: &str, name: &str, id: u8, extra: &str, list: &str) -> String {
+    format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><{kind} uuid="11000000-0000-0000-0000-{id:012}"><Properties><Name>{name}</Name>{extra}</Properties><ChildObjects>{list}</ChildObjects></{kind}></MetaDataObject>"#)
+}
+
+struct Case {
+    dir: PathBuf,
+    before: Files,
+    saved: Files,
+    request: Value,
+    top: bool,
+}
+
+impl Case {
+    fn new(top: bool) -> Self {
+        let dir = env::temp_dir().join(format!("placement-{:032x}", windows::core::GUID::new().unwrap().to_u128()));
+        fs::create_dir(&dir).unwrap();
+        let mut before = Files::new();
+        let mut saved = Files::new();
+        let mut selectors = vec!["Report.Пример".to_string()];
+        let list = "<Template>Первый</Template><Template>Второй</Template>";
+        saved.insert(MODULE.into(), "// saved".into());
+        if top {
+            selectors.push("Configuration".into());
+            let prior = xml("Configuration", "Учебная", 1, "", "<Language>Русский</Language>");
+            saved.insert(CONF.into(), prior.replace("</ChildObjects>", "\n<Report>Пример</Report>\n</ChildObjects>"));
+            before.insert(CONF.into(), prior);
+            saved.insert(OWNER.into(), xml("Report", "Пример", 2, "", list));
+            for (name, id, kind, file) in [("Первый", 3, "DataCompositionSchema", "xml"),
+                                         ("Второй", 4, "TextDocument", "txt")] {
+                selectors.push(format!("Report.Пример.Template.{name}"));
+                let path = format!("Reports/Пример/Templates/{name}");
+                saved.insert(format!("{path}.xml"), xml("Template", name, id,
+                    &format!("<TemplateType>{kind}</TemplateType>"), ""));
+                saved.insert(format!("{path}/Ext/Template.{file}"), "<Schema/>".into());
+            }
+        } else {
+            selectors.insert(0, FORM.into());
+            before.insert(OWNER.into(), xml("Report", "Пример", 2, "<DefaultForm/>", list));
+            before.insert(MODULE.into(), "// before".into());
+            saved.insert(OWNER.into(), xml("Report", "Пример", 2,
+                &format!("<DefaultForm>{FORM}</DefaultForm>"), &format!("<Form>Основная</Form>{list}")));
+            saved.insert(DESC.into(), xml("Form", "Основная", 3, "<FormType>Managed</FormType>", ""));
+            saved.insert("Reports/Пример/Forms/Основная/Ext/Form.xml".into(), "<Form/>".into());
+            saved.insert("Reports/Пример/Forms/Основная/Ext/Form/Module.bsl".into(), "// new".into());
+        }
+        let request = json!({"beforeRoot":"artifacts/before","savedRoot":"artifacts/saved",
+            "selectors":selectors,"confirmedRootPermission":top});
+        Self {dir, before, saved, request, top}
+    }
+
+    fn package(&self, dir: &str, files: &Files) -> Vec<Value> {
+        files.iter().map(|(key, text)| {
+            let path = self.dir.join("artifacts").join(dir).join(key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            json!({"path":key,"sha256":hash(text.as_bytes())})
+        }).collect()
+    }
+
+    fn prepare(&self) -> Value {
+        json!({"schemaVersion":1,"allowRoot":self.top,
+            "beforeRoot":"artifacts/before","savedRoot":"artifacts/saved",
+            "before":self.package("before",&self.before),"saved":self.package("saved",&self.saved)})
+    }
+
+    fn launcher(&self, profile: Value) -> std::process::Command {
+        let raw = serde_json::to_vec(&profile).unwrap();
+        let path = self.dir.join("artifacts/placement.json");
+        fs::write(&path, &raw).unwrap();
+        let mut cmd = command();
+        cmd.env("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH","false")
+            .arg("--report-placement").arg(path).args(["--sha256",&hash(&raw)]);
+        cmd
+    }
+
+    fn launch(&self) -> Client {
+        Client::start(&mut self.launcher(self.prepare()))
+    }
+
+    fn refused(&self) {
+        let mut client = self.launch();
+        let reply = client.call(PLAN, self.request.clone(), true);
+        assert_eq!(reply["code"], SCOPE);
+        assert_eq!(reply["commitAuthorized"], false);
+        client.finish();
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+#[test]
+fn placement_managed_form_only_captures_report_and_rechecks_bytes() {
+    let c = Case::new(false);
+    let mut m = c.launch();
+    let listed = m.rpc("tools/list",json!({}));
+    let names = listed["result"]["tools"].as_array().unwrap().iter()
+        .map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(names, ["designer_status", PLAN, REQUIRE]);
+    let row = m.call(PLAN,c.request.clone(),false);
+    assert_eq!(row["plan"]["changedFiles"].as_array().unwrap().len(),5);
+    assert_eq!(row["plan"]["members"],json!({
+        "Report.Пример":"11000000-0000-0000-0000-000000000002",
+        "Report.Пример.Form.Основная":"11000000-0000-0000-0000-000000000003"}));
+    assert_eq!(row["plan"]["repositoryObjects"],json!(["Report.Пример"]));
+    assert_eq!(row["plan"]["commitAuthorized"],false);
+    let mut reversed = c.request.clone();
+    reversed["selectors"].as_array_mut().unwrap().reverse();
+    assert_eq!(m.call(PLAN,reversed,false),row);
+    let request = json!({"operationId":row["operationId"]});
+    let requirements = m.call(REQUIRE,request.clone(),false);
+    assert_eq!(requirements["repositoryObjects"],row["plan"]["repositoryObjects"]);
+    assert_eq!(requirements["fingerprint"],row["fingerprint"]);
+    assert_eq!(requirements["captureAuthorized"],false);
+    let mut second = c.launch();
+    assert_eq!(second.call(REQUIRE,request.clone(),true)["code"],STALE);
+    let other = second.call(PLAN,c.request.clone(),false);
+    assert_ne!(other["operationId"],row["operationId"]);
+    assert_eq!(other["fingerprint"],row["fingerprint"]);
+    second.finish();
+    fs::write(c.dir.join("artifacts/saved").join(MODULE),"// drift").unwrap();
+    assert_eq!(m.call(REQUIRE,request,true)["code"],DRIFT);
+    assert_eq!(m.call(PLAN,c.request.clone(),true)["code"],DRIFT);
+    m.finish();
+}
+
+#[test]
+fn placement_root_needs_both_permissions_and_never_grants_put() {
+    let mut c = Case::new(true);
+    let extra = "Ext/SessionModule.bsl".to_string();
+    c.before.insert(extra.clone(),"// same".into());
+    c.saved.insert(extra,"// same".into());
+    let mut disabled = c.prepare();
+    disabled["allowRoot"] = json!(false);
+    let mut m = Client::start(&mut c.launcher(disabled));
+    assert_eq!(m.call(PLAN,c.request.clone(),true)["code"],ROOT);
+    m.finish();
+    let mut m = c.launch();
+    let mut denied = c.request.clone();
+    denied.as_object_mut().unwrap().remove("confirmedRootPermission");
+    assert_eq!(m.call(PLAN,denied,true)["code"],ROOT);
+    let reply = m.call(PLAN,c.request.clone(),false);
+    assert_eq!(reply["plan"]["members"].as_object().unwrap().len(),4);
+    assert_eq!(reply["plan"]["changedFiles"].as_array().unwrap().len(),8);
+    let req = m.call(REQUIRE,json!({"operationId":reply["operationId"]}),false);
+    assert_eq!(req["repositoryObjects"],json!(["Configuration"]));
+    assert_eq!(req["commitAuthorized"],false);
+    m.finish();
+}
+
+#[test]
+fn placement_rejects_parent_drift_wrong_type_and_duplicate_ids() {
+    for (path, old, new) in [
+        (OWNER, "Второй", "Иной"),
+        (OWNER, "000000000002", "000000000008"),
+        (OWNER, "<Name>Пример", "<Name>Чужой"),
+        (OWNER, "</Properties>", "<Extra>1</Extra></Properties>"),
+        (OWNER, FORM, "Report.Пример.Form.Другая"),
+        (DESC, "Managed", "Ordinary"),
+        (DESC, "000000000003", "000000000002"),
+        (DESC, "<Name>Основная", "<Name>Подмена"),
+        (DESC, "<MetaDataObject", "<!DOCTYPE x><MetaDataObject"),
+    ] {
+        let mut c = Case::new(false);
+        let prior = &c.saved[path];
+        let changed = prior.replace(old,new);
+        assert_ne!(&changed,prior);
+        c.saved.insert(path.into(),changed);
+        c.refused();
+    }
+}
+
+#[test]
+fn placement_rejects_unrelated_or_preexisting_registration() {
+    let mut c = Case::new(true);
+    c.saved.insert("Ext/SessionModule.bsl".into(),"// unrelated".into());
+    c.refused();
+    c.before.insert("Ext/SessionModule.bsl".into(),"// original".into());
+    c.refused();
+    let mut c = Case::new(true);
+    c.saved.insert(CONF.into(),c.saved[CONF].replace("Русский","Другой"));
+    c.refused();
+    let mut c = Case::new(true);
+    c.before.insert(CONF.into(),c.saved[CONF].clone());
+    c.refused();
+    let mut c = Case::new(false);
+    c.saved.insert("Reports/Пример/Templates/Первый.xml".into(),"<Extra/>".into());
+    c.refused();
+}
+
+#[test]
+fn placement_rejects_changed_directories_scope_and_profile() {
+    let c = Case::new(false);
+    let mut m = c.launch();
+    for (field, value) in [
+        ("savedRoot",json!("artifacts/other")),
+        ("selectors",json!([FORM,FORM])),
+        ("selectors",json!(["Report.Пример",FORM,"Report.Чужой"])),
+        ("force",json!(true)),
+    ] {
+        let mut args = c.request.clone();
+        args[field]=value;
+        assert_eq!(m.call(PLAN,args,true)["code"],SCOPE);
+    }
+    let plan=m.call(PLAN,c.request.clone(),false);
+    let request=json!({"operationId":plan["operationId"]});
+    let extra=c.dir.join("artifacts/before/other");
+    fs::create_dir(&extra).unwrap();
+    assert_eq!(m.call(REQUIRE,request.clone(),true)["code"],DRIFT);
+    fs::remove_dir(&extra).unwrap();
+    assert_eq!(m.call(REQUIRE,request.clone(),true)["code"],STALE);
+    let updated=m.call(PLAN,c.request.clone(),false);
+    assert_ne!(updated["operationId"],plan["operationId"]);
+    let request=json!({"operationId":updated["operationId"]});
+    fs::write(c.dir.join("artifacts/placement.json"),b"{}").unwrap();
+    assert_eq!(m.call(REQUIRE,request,true)["code"],DRIFT);
+    m.finish();
+}
+
+#[test]
+fn placement_refuses_traversal_overlap_duplicate_pin_and_hard_link() {
+    let c=Case::new(false);
+    for value in ["artifacts/../other", "artifacts/before/sub", "artifacts/BEFORE", "artifacts/NUl"] {
+        let mut p=c.prepare();
+        p["savedRoot"]=json!(value);
+        assert!(!c.launcher(p).output().unwrap().status.success());
+    }
+    let mut p=c.prepare();
+    let first=p["saved"][0].clone();
+    p["saved"].as_array_mut().unwrap().push(first);
+    assert!(!c.launcher(p).output().unwrap().status.success());
+    let mut m=c.launch();
+    fs::hard_link(c.dir.join("artifacts/saved").join(MODULE),c.dir.join("alias")).unwrap();
+    assert_eq!(m.call(PLAN,c.request.clone(),true)["code"],DRIFT);
+    m.finish();
+}
+
+#[test]
+fn placement_empty_child_list_and_no_previous_default_are_supported() {
+    let mut c = Case::new(false);
+    c.before.insert(OWNER.into(),xml("Report","Пример",2,"",""));
+    c.saved.insert(OWNER.into(),xml("Report","Пример",2,
+        &format!("<DefaultForm>{FORM}</DefaultForm>"),"<Form>Основная</Form>"));
+    let mut m=c.launch();
+    let status=m.call("designer_status",json!({}),false);
+    assert_eq!(status["reportPlacement"]["repository"],false);
+    assert_eq!(status["reportPlacement"]["closeUnknown"],false);
+    let result=m.call(PLAN,c.request.clone(),false);
+    assert_eq!(result["plan"]["changedFiles"].as_array().unwrap().len(),5);
+    m.finish();
+}

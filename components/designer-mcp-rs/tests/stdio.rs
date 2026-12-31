@@ -3,6 +3,8 @@
 mod templates;
 #[path = "stdio/template_batch.rs"]
 mod template_batch;
+#[path = "stdio/placement.rs"]
+mod placement;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### План отчёта / Report placement planning
+
+- [Два локальных пакета](components/designer-mcp-rs/README.md) позволяют проверить новую форму отчёта или новый отчёт с двумя макетами. Сервер повторно сверяет состав по `operationId` в одном процессе. Захват и помещение не выполняются. В руководстве также указаны границы встроенного контекста BSL.
+- Compare two pinned local packages for a new report form or a new report with two templates. Recheck the plan in the same process with `capture_requirements`. No repository access or writes. The guide also covers built-in BSL context and optional tools.
+
 ### Проверка анализатора BSL / BSL analyzer verification
 
 - Сервер проверяет SHA-256 анализатора блоками по 32 КиБ. При изменении размера, ошибке чтения или несовпадении суммы запуск запрещён. Автономные тесты — `image_stream_`. Анализатор поставляется отдельно.
