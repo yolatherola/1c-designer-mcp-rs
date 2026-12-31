@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Проверка версии отчёта / Report version verification
+
+- [Как проверить состав версии и текст BSL](components/designer-mcp-rs/README.md) для учебного отчёта с двумя макетами или с новой управляемой формой. Проверка доступна только с отдельным профилем истории.
+- Read-only verification checks the exact latest exercise version, released captures and BSL bytes. It neither commits changes nor certifies XML equivalence.
+
 ### Запуск учебного сеанса / Supervised fixture startup
 
 - Rust проверяет установку и подготовленную базу, формирует профиль и запускает свой контролирующий процесс один раз. [Как проверить без 1С и что требуется для стенда](components/designer-mcp-rs/README.md).

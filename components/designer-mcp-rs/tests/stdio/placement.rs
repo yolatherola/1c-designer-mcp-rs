@@ -110,6 +110,45 @@ impl Drop for Case {
 }
 
 #[test]
+fn placement_report_history_rejects_retargeting_stale_plans_and_drift() {
+    let c = Case::new(false);
+    let id = "1".repeat(32);
+    let dir = c.dir.join(&id);
+    fs::create_dir(&dir).unwrap();
+    let owner = json!({"kind":"artificial-filedb","id":id,"pid":1,"nonce":"a".repeat(64)});
+    let bytes = serde_json::to_vec(&owner).unwrap();
+    fs::write(dir.join("owner.json"),&bytes).unwrap();
+    let mut profile = c.prepare();
+    profile["history"] = json!({
+        "root":dir,"ownerSha256":hash(&bytes),"databaseId":[1,2],"repositoryId":[1,3],
+        "rootUuid":"11000000-0000-0000-0000-000000000001","version":3,
+        "actorSha256":"a".repeat(64),"peerSha256":"b".repeat(64),
+        "commentSha256":"c".repeat(64),"planFingerprint":"d".repeat(64)});
+    let mut m = Client::start(&mut c.launcher(profile));
+    let verify = "verify_report_version";
+    let listed = m.rpc("tools/list",json!({}));
+    assert_eq!(listed["result"]["tools"][3]["name"],verify);
+    let row = m.call(PLAN,c.request.clone(),false);
+    let req = json!({"operationId":row["operationId"],"fingerprint":row["fingerprint"],"nocache":true});
+    for (field, value) in [("nocache",json!(false)),("force",json!(true)),("root",json!("elsewhere")),
+        ("operationId",json!("e".repeat(32))),("fingerprint",json!("a".repeat(64)))] {
+        let mut bad = req.clone();
+        bad[field] = value;
+        let error = m.call(verify,bad,true);
+        assert_eq!(error["code"],STALE);
+        assert_eq!(error["commitAuthorized"],false);
+        assert_eq!(error["automaticRetry"],false);
+    }
+    assert_eq!(m.call(verify,req.clone(),true)["code"],"REPORT_HISTORY_PLAN");
+    assert_eq!(m.call(verify,req,true)["code"],STALE);
+    let row = m.call(PLAN,c.request.clone(),false);
+    fs::write(c.dir.join("artifacts/saved").join(MODULE),"// drift").unwrap();
+    let req = json!({"operationId":row["operationId"],"fingerprint":row["fingerprint"],"nocache":true});
+    assert_eq!(m.call(verify,req,true)["code"],DRIFT);
+    m.finish();
+}
+
+#[test]
 fn placement_managed_form_only_captures_report_and_rechecks_bytes() {
     let c = Case::new(false);
     let mut m = c.launch();

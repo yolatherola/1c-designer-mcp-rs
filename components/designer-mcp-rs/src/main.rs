@@ -385,7 +385,10 @@ impl ServerHandler for Server {
         if matches!(self.profile, Some(ReadProfile::Clients(_))) && name != STATUS {
             return platform::tool(name);
         }
-        if matches!(self.profile, Some(ReadProfile::Placement(_))) && name != STATUS {
+        if let Some(ReadProfile::Placement(reader)) = &self.profile && name != STATUS {
+            if name == placement::VERIFY && !reader.has_history() {
+                return None;
+            }
             return placement::tool(name);
         }
         if let Some(ReadProfile::Template(reader)) = &self.profile {
@@ -459,6 +462,7 @@ impl ServerHandler for Server {
                 .chain(layout::TOOLS)
                 .chain(template::TOOLS)
                 .chain(placement::TOOLS)
+                .chain([placement::VERIFY])
                 .chain(saved::TOOLS)
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)

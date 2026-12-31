@@ -1,6 +1,7 @@
 //! Offline placement plans for explicitly pinned before/saved packages.
-//! This profile has no repository connection or write operations.
+//! Only an explicit history binding enables read-only verification of a lab version.
 mod xml;
+mod version;
 use crate::profile::{hex, local, pinned, review};
 use crate::resource::{Check, need};
 use designer_mcp::sha256;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const PLAN: &str = "plan_report_placement";
+pub const VERIFY: &str = "verify_report_version";
 const REQUIREMENTS: &str = "capture_requirements";
 pub const TOOLS: [&str; 2] = [PLAN, REQUIREMENTS];
 const PROFILE: &str = "REPORT_PLACEMENT_PROFILE_REJECTED";
@@ -24,6 +26,12 @@ const UNKNOWN: &str = "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN";
 
 pub fn tool(name: &str) -> Option<Tool> {
     let (key, message, schema) = match name {
+        VERIFY => (VERIFY, "Recheck exact latest synthetic repository membership and saved BSL hashes. No XML equality claim or write permission.",
+            json!({"type":"object","additionalProperties":false,
+                "required":["operationId","fingerprint","nocache"],"properties":{
+                    "operationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+                    "fingerprint":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "nocache":{"type":"boolean","const":true}}})),
         PLAN => (PLAN, "Check two pinned saved report packages and retain a process-local plan. No capture, import or commit.",
             json!({"type":"object","additionalProperties":false,
                 "required":["beforeRoot","savedRoot","selectors"],"properties":{
@@ -52,6 +60,7 @@ struct Entry {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Profile {
     schema_version: u32,
+    history: Option<version::Binding>,
     before_root: String,
     saved_root: String,
     before: Vec<Entry>,
@@ -170,6 +179,7 @@ pub struct Reader {
     labels: (String, String),
     allow_root: bool,
     state: Mutex<State>,
+    history: Option<version::Binding>,
 }
 
 impl Reader {
@@ -187,7 +197,11 @@ impl Reader {
         let a = PathBuf::from(p.before_root.to_lowercase());
         let b = PathBuf::from(p.saved_root.to_lowercase());
         need(p.schema_version == 1 && !a.starts_with(&b) && !b.starts_with(&a), PROFILE)?;
+        if let Some(history) = &p.history {
+            history.validate()?;
+        }
         Ok(Self {
+            history: p.history,
             path, pin, before: Package::new(first, p.before)?, saved: Package::new(second, p.saved)?,
             labels: (p.before_root, p.saved_root), allow_root: p.allow_root, state: Mutex::default(),
         })
@@ -246,13 +260,39 @@ impl Reader {
                     "deployBlockedWhileUnknown":true,"localOnly":true,"captureAuthorized":false,
                     "commitAuthorized":false}))
             }
+            VERIFY => {
+                let history = self.history.as_ref().ok_or(SCOPE)?;
+                let stored = slot.as_ref().ok_or(STALE)?;
+                need(args == json!({"operationId":stored.id,"fingerprint":stored.fingerprint,
+                    "nocache":true}), STALE)?;
+                let check = || {
+                    let (plan, pin, parent) = self.inspect(&stored.request)?;
+                    need(pin == stored.fingerprint && parent == stored.parent, DRIFT)?;
+                    Ok(plan)
+                };
+                let plan = check()?;
+                let mut out = history.verify(&plan, &stored.fingerprint, || {
+                    need(check()? == plan, DRIFT)
+                })?;
+                out["operationId"] = json!(stored.id);
+                out["fingerprint"] = json!(stored.fingerprint);
+                Ok(out)
+            }
             _ => Err(SCOPE),
         }
     }
 
+    pub fn has_history(&self) -> bool {
+        self.history.is_some()
+    }
+
     pub fn status(&self) -> Value {
         let held = self.state.try_lock().map(|s| s.close_unknown).unwrap_or(true);
-        json!({"tools":TOOLS,"localOnly":true,"durable":false,"repository":false,
+        let mut tools = TOOLS.to_vec();
+        if self.has_history() {
+            tools.push(VERIFY);
+        }
+        json!({"tools":tools,"localOnly":true,"durable":false,"repository":self.has_history(),
             "closeUnknown":held,"automaticRetry":false})
     }
 

@@ -1,6 +1,7 @@
 //! Exact version proof for one artificial repository change. Indexes must agree
-//! on row numbers. Only selected history rows and one external module are read.
+//! on row numbers. Read only selected history rows and external modules.
 use super::*;
+pub(crate) mod report;
 use crate::profile;
 use std::path::Path;
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
@@ -47,8 +48,8 @@ pub(super) fn leaf<R: Read + Seek>(s: &mut Source<R>, ix: &View, slot: usize, wi
     Ok(raw)
 }
 fn reconcile(
-    primary: &Entries<22>,
-    secondary: &Entries<6>,
+    primary: &[([u8; 22], usize)],
+    secondary: &[([u8; 6], usize)],
     max: u64,
     expected: &[Id],
 ) -> Check<Vec<(Id, usize)>> {
@@ -62,7 +63,7 @@ fn reconcile(
     for (pk, n) in primary {
         let v = number(&pk[16..])?;
         need(rows.insert(*n) && version_rows.remove(&(v, *n)), "DISAGREE")?;
-        if v == 2 {
+        if v == max && v > 1 {
             selected.push((pk[..16].try_into().map_err(|_| "LENGTH")?, *n));
         }
     }
@@ -91,6 +92,10 @@ fn verify_row(raw: &[u8], id: &Id, v: u64, root: &str) -> Check<()> {
     )
 }
 fn extract(packed: &[u8]) -> Check<Vec<u8>> {
+    resource::module(&inflate_external(packed)?)
+}
+
+fn inflate_external(packed: &[u8]) -> Check<Vec<u8>> {
     let mut buf = vec![0; 65537];
     let mut decoder = flate2::Decompress::new(false);
     let status = decoder
@@ -103,11 +108,13 @@ fn extract(packed: &[u8]) -> Check<Vec<u8>> {
             && (1..=65536).contains(&n),
         "PACKED_MODULE",
     )?;
-    resource::module(&buf[..n])
+    buf.truncate(n);
+    Ok(buf)
 }
 
-fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
-    let module = scope.module;
+fn external_payload<R: Read + Seek>(
+    s: &mut Source<R>, module: &str, version: u64, objects: &Path,
+) -> Check<(Vec<u8>, std::path::PathBuf)> {
     let [a, _, c] = table(
         s,
         "EXTERNALS",
@@ -135,12 +142,12 @@ fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
     let mut primary = vec![];
     let mut secondary = vec![];
     for (record, row) in by_id {
-        if record[..16] == id && number(&record[16..])? == 2 {
+        if record[..16] == id && number(&record[16..])? == version {
             primary.push(row);
         }
     }
     for (record, row) in by_ext {
-        if record[..16] == id && number(&record[16..22])? == 2 {
+        if record[..16] == id && number(&record[16..22])? == version {
             secondary.push(row);
         }
     }
@@ -153,7 +160,7 @@ fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
     need(
         row[0] == 0
             && row[1..17] == id
-            && number(&row[17..23])? == 2
+            && number(&row[17..23])? == version
             && (1..=128).contains(&len)
             && utf16(&row[25..25 + 2 * len])? == format!("{module}.0")
             && row[281..297] != [0; 16]
@@ -167,9 +174,7 @@ fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let path = scope
-        .root
-        .join("fixture-repository/data/objects")
+    let path = objects
         .join(&address[..2])
         .join(&address[2..]);
     let packed = profile::bounded(&path, 65536)?;
@@ -188,6 +193,13 @@ fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
         )
     };
     need(status == 0 && key == row[307..], "EXTERNAL_ADDRESS")?;
+    Ok((packed, path))
+}
+
+fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
+    let (packed, path) = external_payload(
+        s, scope.module, 2, &scope.root.join("fixture-repository/data/objects"),
+    )?;
     let text = extract(&packed)?;
     need(
         !text.is_empty() && hash(&text) == scope.next,
@@ -202,7 +214,7 @@ fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
     )
 }
 
-fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, scope: &Scope) -> Check<String> {
+fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_hash: &str) -> Check<String> {
     let [rows, blobs, index] = table(
         s,
         "VERSIONS",
@@ -246,8 +258,8 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, scope: &Scope) -> Check<
                 && ids.insert(raw[588..].to_vec()),
             "REPOSITORY_VERSION_ID",
         )?;
-        if v == 2 {
-            need(hash(&raw[7..23]) == scope.actor, "REPOSITORY_AUTHOR")?;
+        if v == max && v > 1 {
+            need(hash(&raw[7..23]) == actor, "REPOSITORY_AUTHOR")?;
             let length = word(&raw, 562, 4)?;
             let block = word(&raw, 558, 4)?;
             need(
@@ -258,7 +270,7 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, scope: &Scope) -> Check<
             need(
                 word(&text, 0, 4)? == 0
                     && word(&text, 4, 2)? == length
-                    && utf16(&text[6..])? == scope.comment,
+                    && hash(utf16(&text[6..])?.as_bytes()) == comment_hash,
                 "REPOSITORY_COMMENT",
             )?;
         }
@@ -270,7 +282,17 @@ pub(crate) fn inspect<R: Read + Seek>(file: &mut R, max: u64, scope: &Scope) -> 
     need(matches!(max, 1 | 2), "REPOSITORY_HEAD")?;
     let mut source = Source::new(file)?;
     let s = &mut source;
-    let version_hash = version(s, max, scope)?;
+    let version_hash = version(s, max, scope.actor, &hash(scope.comment.as_bytes()))?;
+    let (data, primary, actual) = members(s, max, if max == 2 {
+        vec![key(scope.module)?]
+    } else {
+        Vec::new()
+    })?;
+    inspect_module(s, max, scope, version_hash, data, primary, actual)
+}
+
+type Members = (View, Entries<22>, Vec<(Id, usize)>);
+fn members<R: Read + Seek>(s: &mut Source<R>, max: u64, expected: Vec<Id>) -> Check<Members> {
     let [a, _, c] = table(
         s,
         "HISTORY",
@@ -305,13 +327,12 @@ pub(crate) fn inspect<R: Read + Seek>(file: &mut R, max: u64, scope: &Scope) -> 
         data.len == (primary.len() + 1) * 629 && primary.iter().all(|r| r.1 <= primary.len()),
         "HISTORY_LENGTH",
     )?;
-    let expected = if max == 2 {
-        vec![key(scope.module)?]
-    } else {
-        Vec::new()
-    };
     let actual = reconcile(&primary, &secondary, max, &expected)?;
+    Ok((data, primary, actual))
+}
 
+fn inspect_module<R: Read + Seek>(s: &mut Source<R>, max: u64, scope: &Scope, version_hash: String,
+    data: View, primary: Entries<22>, actual: Vec<(Id, usize)>) -> Check<Value> {
     let mut checked = 0;
     let mut baseline = Vec::new();
     for (uuid, revision) in [(scope.module, max), (scope.document, 1)] {
