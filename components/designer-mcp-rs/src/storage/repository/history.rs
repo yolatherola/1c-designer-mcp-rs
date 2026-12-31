@@ -112,9 +112,13 @@ fn inflate_external(packed: &[u8]) -> Check<Vec<u8>> {
     Ok(buf)
 }
 
-fn external_payload<R: Read + Seek>(
-    s: &mut Source<R>, module: &str, version: u64, objects: &Path,
-) -> Check<(Vec<u8>, std::path::PathBuf)> {
+struct ExternalIndex {
+    data: View,
+    by_id: Entries<22>,
+    by_ext: Entries<408>,
+}
+
+fn external_index<R: Read + Seek>(s: &mut Source<R>) -> Check<ExternalIndex> {
     let [a, _, c] = table(
         s,
         "EXTERNALS",
@@ -138,6 +142,13 @@ fn external_payload<R: Read + Seek>(
     let ix = View::new(s, c)?;
     let by_id = version_entries::<22>(&leaf(s, &ix, 1, 22)?)?;
     let by_ext = entries::<408>(&leaf(s, &ix, 2, 408)?)?;
+    Ok(ExternalIndex { data, by_id, by_ext })
+}
+
+fn external_payload<R: Read + Seek>(
+    s: &mut Source<R>, module: &str, version: u64, objects: &Path,
+) -> Check<(Vec<u8>, std::path::PathBuf)> {
+    let ExternalIndex { data, by_id, by_ext } = external_index(s)?;
     let id = key(module)?;
     let mut primary = vec![];
     let mut secondary = vec![];
@@ -155,7 +166,14 @@ fn external_payload<R: Read + Seek>(
         primary.len() == 1 && primary == secondary && primary[0] > 0 && data.len % 327 == 0,
         "EXTERNAL_MATCH",
     )?;
-    let row = data.read(s, primary[0] * 327, 327)?;
+    read_external(s, &data, primary[0], module, version, objects)
+}
+
+fn read_external<R: Read + Seek>(
+    s: &mut Source<R>, data: &View, n: usize, module: &str, version: u64, objects: &Path,
+) -> Check<(Vec<u8>, std::path::PathBuf)> {
+    let id = key(module)?;
+    let row = data.read(s, n * 327, 327)?;
     let len = word(&row, 23, 2)?;
     need(
         row[0] == 0
@@ -170,7 +188,12 @@ fn external_payload<R: Read + Seek>(
             && row[307..] != [0; 20],
         "EXTERNAL_RESOURCE",
     )?;
-    let address = row[307..]
+    packed_object(objects, &row[307..])
+}
+
+fn packed_object(objects: &Path, address_bytes: &[u8]) -> Check<(Vec<u8>, std::path::PathBuf)> {
+    need(address_bytes.len() == 20 && address_bytes != [0; 20], "EXTERNAL_ADDRESS")?;
+    let address = address_bytes
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
@@ -180,7 +203,7 @@ fn external_payload<R: Read + Seek>(
     let packed = profile::bounded(&path, 65536)?;
     let mut key = [0u8; 20];
     // SAFETY: Windows computes the existing 1C object address over a bounded
-    // slice. The trusted SHA-256 of the unpacked source is checked independently.
+    // slice. Callers independently check the unpacked data or its SHA-256.
     let status = unsafe {
         BCryptHash(
             BCRYPT_SHA1_ALG_HANDLE,
@@ -192,7 +215,7 @@ fn external_payload<R: Read + Seek>(
             key.len() as u32,
         )
     };
-    need(status == 0 && key == row[307..], "EXTERNAL_ADDRESS")?;
+    need(status == 0 && key == address_bytes, "EXTERNAL_ADDRESS")?;
     Ok((packed, path))
 }
 

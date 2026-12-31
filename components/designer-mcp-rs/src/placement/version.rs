@@ -24,7 +24,41 @@ pub(super) struct Binding {
     peer_sha256: String,
     comment_sha256: String,
     plan_fingerprint: String,
+    #[serde(default, deserialize_with = "resource_scope")]
+    resource_hashes: Option<Hashes>,
     version: u64,
+}
+
+// An omitted map requests a direct comparison. An explicit null, an empty
+// map or malformed entries must never silently turn off supplied pins.
+fn resource_scope<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Hashes>, D::Error> {
+    let pins = Hashes::deserialize(d)?;
+    if pins.is_empty() || pins.len() > 7 || !pins.iter().all(|(name, hash)| {
+        uuid(name.strip_suffix(".0").unwrap_or(name)) && hex(hash, 64)
+    }) {
+        return Err(serde::de::Error::custom(AUTHORITY));
+    }
+    Ok(Some(pins))
+}
+
+#[cfg(test)]
+#[test]
+fn report_history_only_omission_enables_unpinned_comparison() {
+    let mut profile = json!({
+        "root":"exercise", "ownerSha256":"a".repeat(64), "rootUuid":"root",
+        "databaseId":[1,2], "repositoryId":[1,3], "actorSha256":"a".repeat(64),
+        "peerSha256":"b".repeat(64), "commentSha256":"c".repeat(64),
+        "planFingerprint":"d".repeat(64), "version":3
+    });
+    assert!(serde_json::from_value::<Binding>(profile.clone()).unwrap().resource_hashes.is_none());
+    let part = "10000000-0000-4000-8000-000000000001.0";
+    for bad in [Value::Null, json!({}), json!({"file":"e".repeat(64)}),
+        json!({(part):"short"}), json!({(format!("{part}.0")):"e".repeat(64)})] {
+        profile["resourceHashes"] = bad;
+        assert!(serde_json::from_value::<Binding>(profile.clone()).is_err());
+    }
+    profile["resourceHashes"] = json!({(part):"e".repeat(64)});
+    assert!(serde_json::from_value::<Binding>(profile).unwrap().resource_hashes.is_some());
 }
 
 impl Binding {
@@ -72,6 +106,7 @@ impl Binding {
                 need(database_id(repo)? == self.repository_id, "REPOSITORY_STORAGE_FILE")?;
                 let proof = report::inspect(db, repo, &report::Request {
                     objects: &self.root.join("repository/data/objects"), hashes: &hashes,
+                    pins: self.resource_hashes.as_ref(),
                     version: self.version, members: &members, root: &self.root_uuid,
                     actor: &self.actor_sha256, peer: &self.peer_sha256, comment: &self.comment_sha256,
                 })?;

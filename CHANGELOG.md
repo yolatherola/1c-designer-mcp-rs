@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Содержимое отчёта / Saved report resources
+
+- `verify_report_version` сверяет с сохранённой конфигурацией данные обоих макетов или новой формы, включая разметку и модуль. [Условия проверки и контрольные суммы](components/designer-mcp-rs/README.md).
+- The read-only verifier compares selected saved Main descriptors and binary resources with the latest exercise version. Optional startup hashes bind the exact set. Exported XML equivalence remains unverified.
+
 ### Проверка версии отчёта / Report version verification
 
 - [Как проверить состав версии и текст BSL](components/designer-mcp-rs/README.md) для учебного отчёта с двумя макетами или с новой управляемой формой. Проверка доступна только с отдельным профилем истории.

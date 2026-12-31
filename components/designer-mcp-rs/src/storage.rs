@@ -367,12 +367,7 @@ impl Config {
             names: entries(&raw)?,
         })
     }
-    fn record<R: Read + Seek>(
-        &self,
-        s: &mut Source<R>,
-        name: &str,
-        required: bool,
-    ) -> Check<Option<Vec<u8>>> {
+    fn name_prefix(name: &str) -> Check<Vec<u8>> {
         let mut weights = Vec::new();
         for ch in name.to_ascii_lowercase().bytes() {
             match ch {
@@ -383,6 +378,16 @@ impl Config {
                 _ => return Err("CONFIG_NAME_KEY"),
             }
         }
+        Ok(weights)
+    }
+
+    fn record<R: Read + Seek>(
+        &self,
+        s: &mut Source<R>,
+        name: &str,
+        required: bool,
+    ) -> Check<Option<Vec<u8>>> {
+        let mut weights = Self::name_prefix(name)?;
         weights.extend([1, (name.len() + 4) as u8, 0, 16]);
         weights.resize(KEY, 0);
         let mut matches = self.names.iter().filter(|(k, _)| k[..KEY] == weights);

@@ -12,6 +12,7 @@ const SCOPE: &str = "REPORT_HISTORY_SCOPE";
 pub(crate) struct Request<'a> {
     pub objects: &'a Path,
     pub hashes: &'a BTreeMap<String, String>,
+    pub pins: Option<&'a BTreeMap<String, String>>,
     pub version: u64,
     pub members: &'a BTreeMap<String, String>,
     pub root: &'a str,
@@ -78,14 +79,104 @@ fn check_row(row: &[u8], m: &Member<'_>, v: u64, revision: u64) -> Check<()> {
         "REPORT_HISTORY_NAME")
 }
 
+// The supported repository stores descriptors and external parts out of line.
+// Only the latest descriptor has to match Main. The older ones prove lineage.
+fn descriptor_address(trailer: &[u8]) -> Check<&[u8]> {
+    need(trailer.len() == 32 && trailer[..12] == [1,1,0,0,0,0,0,0,0,0,0,1]
+        && trailer[12..] != [0;20], "REPORT_DESCRIPTOR_STORAGE")?;
+    Ok(&trailer[12..])
+}
+
+// Restrict both index projections to one member and version. Technical
+// resources belonging to other objects are outside this comparison.
+fn external_row(
+    primary: &[([u8;22],usize)], secondary: &[([u8;408],usize)],
+    rows: usize, m: &Member<'_>, v: u64,
+) -> Check<Option<usize>> {
+    const BAD: &str = "REPORT_EXTERNAL_INDEX";
+    let id = key(m.uuid)?;
+    let mut left = None;
+    let mut right = None;
+    for (record,n) in primary {
+        if record[..16] == id && number(&record[16..])? == v {
+            need(*n > 0 && *n < rows && left.replace(*n).is_none(), BAD)?;
+        }
+    }
+    for (record,n) in secondary {
+        if record[..16] == id && number(&record[16..22])? == v {
+            let name = format!("{}.0",m.uuid);
+            let mut expected = Config::name_prefix(&name)?;
+            expected.extend([1, (name.len()+4) as u8]);
+            expected.resize(386,0);
+            need(record[22..] == expected && right.replace(*n).is_none(), BAD)?;
+        }
+    }
+    need(left == right && left.is_some() == (m.class != CONFIG), BAD)?;
+    Ok(left)
+}
+
+fn check_saved_names(names: &Entries<{ KEY+8 }>, id: &str, external: bool) -> Check<()> {
+    let prefix = Config::name_prefix(id)?;
+    let count = names.iter().filter(|(k,_)| k.starts_with(&prefix)).count();
+    // Exact row names, part numbers and contents are checked by Config::inflate.
+    need(count == 1 + usize::from(external), "REPORT_SAVED_PARTS")
+}
+
+fn compare(saved: &[u8], stored: &[u8]) -> Check<String> {
+    need(!saved.is_empty() && saved == stored, "REPORT_SAVED_RESOURCE_DRIFT")?;
+    Ok(hash(stored))
+}
+
+struct Resources {
+    main: Config,
+    files: Vec<(std::path::PathBuf,Vec<u8>)>,
+    hashes: BTreeMap<String,String>,
+}
+
+impl Resources {
+    fn open<R: Read + Seek>(s: &mut Source<R>, root: &str) -> Check<Self> {
+        let main = Config::table(s,"CONFIGSAVE","BYNAMENO_CONFIGSAVE")?;
+        let applied = Config::open(s)?;
+        for table in [&main,&applied] {
+            need(table.record(s,"DynamicallyUpdated",false)?.is_none(),
+                "CONFIG_DYNAMIC_UPDATE_UNSUPPORTED")?;
+        }
+        let marker = format!("\u{feff}{{2,{root},}}");
+        need(main.inflate(s,"root",128)? == marker.as_bytes(), "REPORT_SAVED_ROOT")?;
+        Ok(Self { main, files:Vec::new(), hashes:BTreeMap::new() })
+    }
+
+    fn verify<R: Read + Seek>(
+        &mut self, s: &mut Source<R>, name: &str, payload: (Vec<u8>,std::path::PathBuf),
+    ) -> Check<Vec<u8>> {
+        let (packed,path) = payload;
+        let stored = inflate_external(&packed)?;
+        let saved = self.main.inflate(s,name,65536)?;
+        let digest = compare(&saved,&stored)?;
+        need(self.hashes.insert(name.to_owned(),digest).is_none(),SCOPE)?;
+        self.files.push((path,packed));
+        Ok(stored)
+    }
+
+    fn finish(&self, pins: Option<&BTreeMap<String,String>>) -> Check<()> {
+        if let Some(expected) = pins {
+            need(expected == &self.hashes, "REPORT_RESOURCE_PIN_DRIFT")?;
+        }
+        for (file,packed) in &self.files {
+            need(profile::bounded(file,65536)? == *packed, "EXTERNAL_CHANGED")?;
+        }
+        Ok(())
+    }
+}
+
 // The exported managed module includes the UTF-8 signature. Its embedded
 // string does not. Keep line endings, whitespace and all code points intact.
-fn module_bytes(class: &str, packed: &[u8]) -> Check<Vec<u8>> {
+fn module_bytes(class: &str, stored: &[u8]) -> Check<Vec<u8>> {
     match class {
-        REPORT => extract(packed),
+        REPORT => resource::module(stored),
         FORM => {
             let mut out = vec![0xef, 0xbb, 0xbf];
-            out.extend(resource::managed_module(&inflate_external(packed)?)?);
+            out.extend(resource::managed_module(stored)?);
             Ok(out)
         }
         _ => Err(SCOPE),
@@ -96,7 +187,6 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
     let chosen = select(q)?;
     let report = chosen.first().and_then(|m| m.selector.strip_prefix("Report.")).ok_or(SCOPE)?;
     let mut modules = BTreeMap::new();
-    let mut payloads = Vec::new();
     let mut client = Source::new(db)?;
     let mut storage = Source::new(repo)?;
     let s = &mut storage;
@@ -106,11 +196,15 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
     let head = version(s, q.version, q.actor, q.comment)?;
     let expected = chosen.iter().map(|m| key(m.uuid)).collect::<Check<Vec<_>>>()?;
     let (data, primary, current) = members(s, q.version, expected)?;
+    let mut resources = Resources::open(&mut client,q.root)?;
+    let ext = external_index(s)?;
+    need(ext.data.len % 327 == 0, "REPORT_EXTERNAL_INDEX")?;
     let mut revisions = BTreeMap::new();
     let mut history_rows = 0;
     for member in chosen {
         let id = key(member.uuid)?;
         let mut revision = 0;
+        let mut latest = None;
         for (k, n) in primary.iter().filter(|(k, _)| k[..16] == id) {
             revision += 1;
             let v = number(&k[16..])?;
@@ -118,6 +212,9 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
                 && (revision != member.revision || current.contains(&(id,*n))),
                 "REPORT_HISTORY_SEQUENCE")?;
             check_row(&data.read(s, n*629, 597)?, &member, v, revision)?;
+            if v == q.version {
+                latest = Some(*n);
+            }
             history_rows += 1;
         }
         need(revision == member.revision, "REPORT_HISTORY_REVISION")?;
@@ -127,6 +224,15 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
         let state = decode(&row, &target, actors)?;
         need(state == "free", "REPORT_HISTORY_CAPTURE")?;
         stamped(&row, state)?;
+        let extra = external_row(&ext.by_id,&ext.by_ext,ext.data.len/327,&member,q.version)?;
+        check_saved_names(&resources.main.names,member.uuid,extra.is_some())?;
+        let trailer = data.read(s,latest.ok_or(SCOPE)?*629+597,32)?;
+        let object = packed_object(q.objects,descriptor_address(&trailer)?)?;
+        resources.verify(&mut client,member.uuid,object)?;
+        revisions.insert(member.selector, revision);
+        let Some(n) = extra else { continue };
+        let part = read_external(s,&ext.data,n,member.uuid,q.version,q.objects)?;
+        let stored = resources.verify(&mut client,&format!("{}.0",member.uuid),part)?;
         if matches!(member.class, REPORT | FORM) {
             let relative = if member.class == REPORT {
                 format!("Reports/{report}/Ext/ObjectModule.bsl")
@@ -134,18 +240,15 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
                 let form = member.selector.rsplit('.').next().ok_or(SCOPE)?;
                 format!("Reports/{report}/Forms/{form}/Ext/Form/Module.bsl")
             };
-            let (packed, file) = external_payload(s, member.uuid, q.version, q.objects)?;
-            let digest = hash(&module_bytes(member.class, &packed)?);
+            let digest = hash(&module_bytes(member.class, &stored)?);
             need(q.hashes.get(&relative) == Some(&digest), "REPOSITORY_MODULE_DRIFT")?;
             modules.insert(relative, digest);
-            payloads.push((file, packed));
         }
-        revisions.insert(member.selector, revision);
     }
-    for (file, packed) in payloads {
-        need(profile::bounded(&file, 65536)? == packed, "EXTERNAL_CHANGED")?;
-    }
+    resources.finish(q.pins)?;
     Ok(json!({
+        "savedResourcesCompared":true,"savedResourceHashes":resources.hashes,
+        "resourcePinsVerified":q.pins.is_some(),"exportedXmlCompared":false,
         "moduleHashes":modules,"moduleTextVerified":true,
         "status":"verified_report_membership","version":q.version,
         "versionRecordSha256":head,"members":q.members,"revisions":revisions,
@@ -167,8 +270,82 @@ mod tests {
     fn check(list: &[(&str,&str)], v: u64) -> Check<()> {
         let ids = list.iter().map(|(n,id)| (n.to_string(),id.to_string())).collect();
         select(&Request { members:&ids, version:v, root:ROOT, actor:"", peer:"", comment:"",
-            objects:Path::new(""), hashes:&BTreeMap::new() })?;
+            objects:Path::new(""), hashes:&BTreeMap::new(), pins:None })?;
         Ok(())
+    }
+
+    #[test]
+    fn report_history_requires_current_packed_descriptor_and_exact_main_bytes() {
+        let mut trailer = [0;32];
+        trailer[0] = 1;
+        trailer[1] = 1;
+        trailer[11] = 1;
+        trailer[12] = 9;
+        assert_eq!(descriptor_address(&trailer).unwrap(), &trailer[12..]);
+        for i in 0..12 {
+            let mut bad = trailer;
+            bad[i] ^= 1;
+            assert!(descriptor_address(&bad).is_err());
+        }
+        assert!(descriptor_address(&trailer[..31]).is_err());
+        trailer[12] = 0;
+        assert!(descriptor_address(&trailer).is_err());
+        for body in [b"descriptor".as_slice(), b"form + module", b"MOXCEL\0", b"\0\x01schema"] {
+            assert_eq!(compare(body,body).unwrap(),hash(body));
+            for i in 0..body.len() {
+                let mut changed = body.to_vec();
+                changed[i] ^= 1;
+                assert_eq!(compare(body,&changed),Err("REPORT_SAVED_RESOURCE_DRIFT"));
+            }
+            assert!(compare(body,&body[..body.len()-1]).is_err());
+        }
+        assert!(compare(&[],&[]).is_err());
+    }
+
+    #[test]
+    fn report_history_checks_selected_resource_keys_and_each_row_number() {
+        let m = Member { selector:"Report.R.Template.T", uuid:CHILD, class:TEMPLATE,
+            parent:key(PARENT).unwrap(), revision:1 };
+        let mut pk = [0;22];
+        pk[..16].copy_from_slice(&key(CHILD).unwrap());
+        pk[16..].copy_from_slice(&[16,0,0,0,0,32]);
+        let mut named = [0;408];
+        named[..22].copy_from_slice(&pk);
+        let prefix = Config::name_prefix(&format!("{CHILD}.0")).unwrap();
+        named[22..64].copy_from_slice(&prefix);
+        named[64..66].copy_from_slice(&[1,42]);
+        let left = [(pk,1)];
+        let right = [(named,1)];
+        assert_eq!(external_row(&left,&right,3,&m,2),Ok(Some(1)));
+        assert!(external_row(&left,&right,1,&m,2).is_err());
+        assert!(external_row(&left,&[],3,&m,2).is_err());
+        assert!(external_row(&[],&right,3,&m,2).is_err());
+        assert!(external_row(&left,&[(named,2)],3,&m,2).is_err());
+        assert!(external_row(&[(pk,1),(pk,2)],&right,3,&m,2).is_err());
+        assert!(external_row(&left,&[(named,1),(named,2)],3,&m,2).is_err());
+        named[63] ^= 2;
+        assert!(external_row(&left,&[(named,1)],3,&m,2).is_err());
+        let root = Member { class:CONFIG, ..m };
+        assert_eq!(external_row(&[],&[],3,&root,2),Ok(None));
+        assert!(external_row(&left,&right,3,&root,2).is_err());
+    }
+
+    #[test]
+    fn report_history_does_not_count_other_owners_or_accept_extra_saved_parts() {
+        let record = |name:&str,n| {
+            let weights = Config::name_prefix(name).unwrap();
+            let mut key = [0;KEY+8];
+            key[..weights.len()].copy_from_slice(&weights);
+            (key,n)
+        };
+        let mut names = vec![record(PARENT,1),record(CHILD,2),record(&format!("{CHILD}.0"),3)];
+        check_saved_names(&names,PARENT,false).unwrap();
+        check_saved_names(&names,CHILD,true).unwrap();
+        assert!(check_saved_names(&names,PARENT,true).is_err());
+        assert!(check_saved_names(&names,CHILD,false).is_err());
+        names.push(record(&format!("{CHILD}.1"),4));
+        assert!(check_saved_names(&names,CHILD,true).is_err());
+        check_saved_names(&names,PARENT,false).unwrap();
     }
 
     #[test]

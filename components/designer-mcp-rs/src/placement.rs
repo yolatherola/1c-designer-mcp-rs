@@ -26,7 +26,7 @@ const UNKNOWN: &str = "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN";
 
 pub fn tool(name: &str) -> Option<Tool> {
     let (key, message, schema) = match name {
-        VERIFY => (VERIFY, "Recheck exact latest synthetic repository membership and saved BSL hashes. No XML equality claim or write permission.",
+        VERIFY => (VERIFY, "Compare exact latest lab version with selected saved Main resources and BSL hashes. No XML export equivalence or write permission.",
             json!({"type":"object","additionalProperties":false,
                 "required":["operationId","fingerprint","nocache"],"properties":{
                     "operationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
