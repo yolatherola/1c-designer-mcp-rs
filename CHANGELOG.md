@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Запуск учебного сеанса / Supervised fixture startup
+
+- Rust проверяет установку и подготовленную базу, формирует профиль и запускает свой контролирующий процесс один раз. [Как проверить без 1С и что требуется для стенда](components/designer-mcp-rs/README.md).
+- Rust derives a one-shot launch profile and starts its own supervisor for the prepared 13-module fixture. The external helper factory is still required. Offline tests run without 1C.
+
 ### Цепочки вызовов BSL / BSL caller graph
 
 - В `saved_get_context` и `live_get_context` доступен необязательный [обход вызывающих методов](components/designer-mcp-rs/README.md) через `incoming.max_depth` от 1 до 4. Только текущие снимки. У каждого узла есть ревизия. Проверки циклов, лимитов и устаревших данных запускаются без 1С через `incoming_graph_`.

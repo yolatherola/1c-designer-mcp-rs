@@ -17,12 +17,16 @@ struct Connected {
 }
 
 fn validate(flag: &OsString, read: &OsString, write: &OsString, extra: &[OsString]) -> Check<()> {
+    need(flag == "--owned-editor", "DIRECT_PIPES")?;
+    validate_handles(&[read, write], extra)
+}
+
+fn validate_handles(control: &[&OsString], extra: &[OsString]) -> Check<()> {
     let mut seen = BTreeSet::new();
     need(
-        flag == "--owned-editor"
-            && extra.len() == 7
+        extra.len() == 7
             && extra[0] == "--direct-stdio"
-            && [read, write].into_iter().chain(extra[1..].iter()).all(|v| {
+            && control.iter().copied().chain(extra[1..].iter()).all(|v| {
                 v.to_str()
                     .and_then(|s| s.parse::<usize>().ok())
                     .is_some_and(|h| h != 0 && h != usize::MAX && seen.insert(h))
@@ -90,6 +94,21 @@ impl Connected {
 }
 
 impl Direct {
+    // The managed launcher owns the control channel. Only the six external
+    // helper endpoints cross the process boundary, each exactly once.
+    pub(in crate::owner) fn private(extra: &[OsString]) -> Check<Self> {
+        validate_handles(&[], extra)?;
+        Self::pairs(extra, crate::owner::private_pipe)
+    }
+
+    fn pairs(extra: &[OsString], take: fn(&OsString) -> Check<File>) -> Check<Self> {
+        let mut available = VecDeque::new();
+        for pair in extra[1..].chunks_exact(2) {
+            available.push_back((take(&pair[0])?, take(&pair[1])?));
+        }
+        Ok(Self { available, active: None })
+    }
+
     pub(in crate::owner) fn open(
         flag: &OsString,
         read: &OsString,
@@ -100,14 +119,7 @@ impl Direct {
             return Ok(None);
         }
         validate(flag, read, write, extra)?;
-        let mut available = VecDeque::new();
-        for pair in extra[1..].chunks_exact(2) {
-            available.push_back((pipe(&pair[0])?, pipe(&pair[1])?));
-        }
-        Ok(Some(Self {
-            available,
-            active: None,
-        }))
+        Ok(Some(Self::pairs(extra, pipe)?))
     }
     pub(in crate::owner) fn connect(
         &mut self,
@@ -181,6 +193,16 @@ impl Direct {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bootstrap_only_inherits_distinct_helper_pairs() {
+        let mut args = ["--direct-stdio", "3", "4", "5", "6", "7", "8"].map(OsString::from);
+        assert!(validate_handles(&[], &args).is_ok());
+        assert!(validate_handles(&[], &args[..6]).is_err());
+        for bad in ["0", "03", "4", "invalid"] {
+            args[6] = bad.into();
+            assert!(validate_handles(&[], &args).is_err());
+        }
+    }
     #[test]
     fn six_separate_endpoints_are_required() {
         let flag = OsString::from("--owned-editor");

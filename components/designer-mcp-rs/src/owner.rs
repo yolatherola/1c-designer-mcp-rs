@@ -455,7 +455,7 @@ impl Channel {
         self.verify(cfg)?;
         crate::journal::Journal::create(&cfg.root, &self.pin)
     }
-    pub fn open(args: &[OsString]) -> Check<(Self, Settings)> {
+    pub fn open(args: &[OsString]) -> Check<(Self, Settings, Option<crate::session::bootstrap::Supervisor>)> {
         let [flag, path, tag, pin, read, write, extra @ ..] = args else {
             return Err("EDITOR_ARGS");
         };
@@ -468,8 +468,15 @@ impl Channel {
             "EDITOR_ARGS",
         )?;
         let path = PathBuf::from(path);
-        let direct = wire::host::Direct::open(flag, read, write, extra)?;
-        let (input, output) = (pipe(read)?, pipe(write)?);
+        let (path, pin, input, output, direct, supervisor) = if read == "--prepared" {
+            need(flag == "--owned-editor", "EDITOR_ARGS")?;
+            let direct = wire::host::Direct::private(extra)?;
+            let started = crate::session::bootstrap::start(&path, &pin, write)?;
+            (started.path, started.pin, started.input, started.output, Some(direct), Some(started.supervisor))
+        } else {
+            let direct = wire::host::Direct::open(flag, read, write, extra)?;
+            (path, pin, pipe(read)?, pipe(write)?, direct, None)
+        };
         let (path, pin, managed) = if flag == "--owned-editor" {
             let (resolved, digest, session) = crate::session::start(&path, &pin, direct.is_some())?;
             (resolved, digest, Some(session))
@@ -521,7 +528,7 @@ impl Channel {
         };
         if channel.nonce.is_some() {
             channel.verify(&cfg)?;
-            return Ok((channel, cfg));
+            return Ok((channel, cfg, supervisor));
         }
         let welcome=channel.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"designer-mcp","version":env!("CARGO_PKG_VERSION")}}))?;
         need(welcome["serverInfo"]["name"] == "rust-editor", "OWNER_INIT")?;
@@ -535,7 +542,7 @@ impl Channel {
             "OWNER_TOOLS",
         )?;
         channel.verify(&cfg)?;
-        Ok((channel, cfg))
+        Ok((channel, cfg, supervisor))
     }
     fn exchange(&self, v: Value) -> Check<Value> {
         self.dispatch(Job::Rpc(v)).map(|(result, _)| result)

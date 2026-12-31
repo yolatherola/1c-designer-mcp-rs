@@ -468,7 +468,7 @@ pub(super) fn seed(root: &Path, seal: &str) -> Check<Seed> {
     })
 }
 
-fn derive(root: &Path, seal: &str, prepared_pin: &str) -> Check<Value> {
+pub(super) fn derive(root: &Path, seal: &str, prepared_pin: &str) -> Check<Value> {
     let prepared = pin_json(&root.join("prepared.json"), prepared_pin)?;
     need(prepared["install"] == seal, "SOURCE_INSTALL")?;
     let data = seed(root, seal)?;

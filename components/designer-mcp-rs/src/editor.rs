@@ -357,25 +357,25 @@ pub struct Editor {
     state: State,
 }
 impl Editor {
-    pub fn open(args: &[OsString]) -> Check<Self> {
+    pub fn open(args: &[OsString]) -> Check<(Self, Option<crate::session::bootstrap::Supervisor>)> {
         let (mut live, args) = if args.first().is_some_and(|s| s == "--live-modules") {
             let (bank, rest) = live::Bank::open(&args[1..])?;
             (Some(bank), rest)
         } else {
             (None, args)
         };
-        let (owner, cfg) = Channel::open(args)?;
+        let (owner, cfg, supervisor) = Channel::open(args)?;
         if let Some(bank) = &mut live {
             bank.direct_terminal = owner.live_terminal().is_some();
         }
         let log = owner.create_journal(&cfg)?;
-        Ok(Self {
+        Ok((Self {
             live,
             log,
             cfg,
             owner,
             state: State::default(),
-        })
+        }, supervisor))
     }
     pub fn compiler(&self) -> bool {
         self.owner.compiler().is_some()

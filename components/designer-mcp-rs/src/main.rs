@@ -544,6 +544,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
+    if args.first().is_some_and(|s| s == "--check-owned-bootstrap") {
+        println!("{}", session::bootstrap::check(&args)?);
+        return Ok(());
+    }
     if args.first().is_some_and(|s| s == "--check-owned-editor") {
         let report = session::check(&args)?;
         println!("{report}");
@@ -558,6 +562,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{report}");
         return Ok(());
     }
+    let mut supervisor = None;
     let (profile, editor) = if args.first().is_some_and(|s| s == "--live-change") {
         let session = live_change::Session::open(&args)?;
         let syntax = session.syntax_enabled();
@@ -566,10 +571,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .first()
         .is_some_and(|s| s == "--editor" || s == "--owned-editor" || s == "--live-modules")
     {
-        (
-            None,
-            Some(std::sync::Mutex::new(editor::Editor::open(&args)?)),
-        )
+        let (editor, child) = editor::Editor::open(&args)?;
+        supervisor = child;
+        (None, Some(std::sync::Mutex::new(editor)))
     } else {
         if args.first().is_some_and(|s| {
             s == "--repository-captures"
@@ -633,10 +637,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         editor,
         unknown: AtomicBool::new(false),
     };
-    server
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
+    let result = server.serve(rmcp::transport::stdio()).await?.waiting().await;
+    if let Some(child) = supervisor {
+        child.finish()?;
+    }
+    result?;
     Ok(())
 }

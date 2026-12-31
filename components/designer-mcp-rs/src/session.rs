@@ -2,6 +2,7 @@
 //! The caller can pin a profile, never supply an executable command or a PID
 //! for Designer. Normal close is a separate, one-shot fixture operation.
 pub(crate) mod after;
+pub(crate) mod bootstrap;
 mod audit;
 mod client;
 mod close;
@@ -371,6 +372,7 @@ impl Scope {
             None,
         )?);
         scope.fresh()?;
+        bootstrap::check_controller(&scope)?;
         scope.observe(true)?;
         if scope.config.rust_coordinator {
             sources::check(&scope)?;
@@ -716,8 +718,11 @@ impl Scope {
         Ok(())
     }
     fn args(&self) -> Check<Vec<String>> {
-        let db = self.dir.join("database");
-        let log = self.dir.join("process.log");
+        Self::args_for(&self.dir)
+    }
+    fn args_for(dir: &Path) -> Check<Vec<String>> {
+        let db = dir.join("database");
+        let log = dir.join("process.log");
         let list = [
             "DESIGNER",
             "/F",
