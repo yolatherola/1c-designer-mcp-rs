@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Проверка анализатора BSL / BSL analyzer verification
+
+- Сервер проверяет SHA-256 анализатора блоками по 32 КиБ. При изменении размера, ошибке чтения или несовпадении суммы запуск запрещён. Автономные тесты — `image_stream_`. Анализатор поставляется отдельно.
+- The server checks the analyzer SHA-256 in 32 KiB blocks. A length mismatch, read error or wrong digest prevents launch. Run `image_stream_` without an analyzer or 1C. The analyzer is separate.
+
 ### Подтверждения обмена с редактором / Editor transport receipts
 
 - В памяти каждое подтверждение занимает 144 байта. Формат JSON и порядок полей сохранены. Тесты `frame_proofs_` работают без 1С. Сквозная проверка в редакторе требует отдельного стенда.

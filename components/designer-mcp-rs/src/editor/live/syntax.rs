@@ -2,6 +2,7 @@
 //! Only the launcher can select a parser. No MCP request supplies an image or text.
 use super::*;
 use designer_mcp::{Position, ScalarColumn};
+use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
@@ -27,6 +28,29 @@ struct Response {
     ranges: Vec<[usize; 2]>,
 }
 
+const MAX_IMAGE: u64 = 32 * 1024 * 1024;
+const BLOCK: usize = 32 * 1024;
+
+// Check the locked file without retaining its contents. Read exactly the
+// advertised length, then require EOF before accepting the digest.
+fn verify_image(mut reader: impl Read, len: u64, pin: &str) -> Check<()> {
+    need((2..=MAX_IMAGE).contains(&len), DENIED)?;
+    let mut buffer = [0u8; BLOCK];
+    let mut digest = Sha256::new();
+    let mut remaining = len as usize;
+    while remaining != 0 {
+        let chunk = &mut buffer[..remaining.min(BLOCK)];
+        reader.read_exact(chunk).map_err(|_| DENIED)?;
+        if remaining == len as usize {
+            need(chunk.starts_with(b"MZ"), DENIED)?;
+        }
+        digest.update(&*chunk);
+        remaining -= chunk.len();
+    }
+    need(reader.read(&mut buffer[..1]).map_err(|_| DENIED)? == 0, DENIED)?;
+    need(format!("{:x}", digest.finalize()) == pin, DENIED)
+}
+
 fn lock(path: &Path, pin: &str) -> Check<File> {
     crate::profile::local(path)?;
     let mut files = std::fs::read_dir(path.parent().ok_or(DENIED)?).map_err(|_| DENIED)?;
@@ -44,21 +68,84 @@ fn lock(path: &Path, pin: &str) -> Check<File> {
         .open(path)
         .map_err(|_| DENIED)?;
     crate::profile::single_file(&file)?;
-    let mut image = Vec::new();
-    const MAX: u64 = 32 * 1024 * 1024;
-    need(
-        file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX),
-        DENIED,
-    )?;
-    (&file)
-        .take(MAX + 1)
-        .read_to_end(&mut image)
-        .map_err(|_| DENIED)?;
-    need(
-        image.len() <= MAX as usize && image.starts_with(b"MZ") && sha256(&image) == pin,
-        DENIED,
-    )?;
+    let metadata = file.metadata().map_err(|_| DENIED)?;
+    need(metadata.is_file(), DENIED)?;
+    verify_image(&file, metadata.len(), pin)?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    struct Fragments<'a> {
+        data: &'a [u8],
+        limit: usize,
+        fail_at: Option<usize>,
+    }
+
+    impl Read for Fragments<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            assert!(out.len() <= BLOCK);
+            if self.fail_at == Some(self.data.len()) {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let n = self.limit.min(out.len());
+            self.data.read(&mut out[..n])
+        }
+    }
+
+    #[test]
+    fn image_stream_hashes_short_reads_and_block_edges() {
+        let mut bytes = vec![37; 2 * BLOCK + 1];
+        bytes[..2].copy_from_slice(b"MZ");
+        for n in [2, BLOCK - 1, BLOCK, BLOCK + 1, 2 * BLOCK, 2 * BLOCK + 1] {
+            let data = &bytes[..n];
+            let pin = designer_mcp::sha256(data);
+            let reader = Fragments { data, limit: 17, fail_at: None };
+            assert_eq!(verify_image(reader, n as u64, &pin), Ok(()));
+        }
+    }
+
+    #[test]
+    fn image_stream_refuses_changed_size_header_and_last_byte() {
+        let mut data = vec![0; BLOCK + 1];
+        data[..2].copy_from_slice(b"MZ");
+        let n = data.len() as u64;
+        let pin = designer_mcp::sha256(&data);
+        let prefix_pin = designer_mcp::sha256(&data[..BLOCK]);
+        assert_eq!(verify_image(&data[..], n - 1, &prefix_pin), Err(DENIED));
+        assert_eq!(verify_image(&data[..], n + 1, &pin), Err(DENIED));
+        data[BLOCK] = 1;
+        assert_eq!(verify_image(&data[..], n, &pin), Err(DENIED));
+        for bytes in [b"".as_slice(), b"M", b"NZ"] {
+            let pin = designer_mcp::sha256(bytes);
+            assert_eq!(verify_image(bytes, bytes.len() as u64, &pin), Err(DENIED));
+        }
+    }
+
+    #[test]
+    fn image_stream_refuses_payload_and_eof_errors() {
+        let data = b"MZtest";
+        let pin = designer_mcp::sha256(data);
+        for fail_at in [Some(6), Some(3), Some(0)] {
+            let reader = Fragments { data, limit: 3, fail_at };
+            assert_eq!(verify_image(reader, 6, &pin), Err(DENIED));
+        }
+    }
+
+    #[test]
+    fn image_stream_limits_bytes_before_reading() {
+        let mut data = b"MZ".as_slice();
+        assert_eq!(verify_image(&mut data, MAX_IMAGE + 1, ""), Err(DENIED));
+        assert_eq!(data, b"MZ");
+        let mut full = b"MZ".as_slice().chain(std::io::repeat(0).take(MAX_IMAGE - 2));
+        let mut digest = Sha256::new();
+        std::io::copy(&mut full, &mut digest).unwrap();
+        let pin = format!("{:x}", digest.finalize());
+        let full = b"MZ".as_slice().chain(std::io::repeat(0).take(MAX_IMAGE - 2));
+        assert_eq!(verify_image(full, MAX_IMAGE, &pin), Ok(()));
+    }
 }
 
 impl Parser {
