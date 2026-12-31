@@ -20,16 +20,22 @@ fn capture(bank: &mut Bank, c: &Settings, uid: &str, body: &str, n: u64) -> Valu
 }
 
 fn publish_fixture(bank: &mut Bank, c: &Settings, uid: &str, body: &str, n: u64) -> Check<Value> {
+    let name = (c.targets[uid].kind == "CommonModule").then(|| "Итоги".into());
+    publish_bound(bank, c, uid, body, n, SID, name)
+}
+
+fn publish_bound(bank: &mut Bank, c: &Settings, uid: &str, body: &str, n: u64,
+                 session: &str, name: Option<String>) -> Check<Value> {
     let t = &c.targets[uid];
     let hash = sha256(body.as_bytes());
     let mut state = State {
-        session: Some(SID.into()),
+        session: Some(session.into()),
         sequence: n,
         ..Default::default()
     };
     let raw = format!("{:032x}", n + 1000);
     let public = format!("{n:032x}");
-    let reply = json!({"status":"captured","session_id":SID,"object_uuid":uid,"module_kind":t.kind,
+    let reply = json!({"status":"captured","session_id":session,"object_uuid":uid,"module_kind":t.kind,
         "class_uuid":t.wire["class_uuid"],"property_uuid":t.wire["property_uuid"],
         "parent_uuid":t.wire["parent_uuid"],"form_type":t.form_type,
         "source_domain":"editor_live","sha256":hash,"offset":0,"capture_id":raw,
@@ -37,7 +43,7 @@ fn publish_fixture(bank: &mut Bank, c: &Settings, uid: &str, body: &str, n: u64)
     let receipt = json!({"objectUuid":uid,"target":t.wire,"beforeFlags":36,"afterFlags":36,
         "captureVersion":4,"sourceSha256":hash});
     let args: ReadArgs =
-        serde_json::from_value(json!({"session_id":SID,"object_uuid":uid,"count":1})).unwrap();
+        serde_json::from_value(json!({"session_id":session,"object_uuid":uid,"count":1})).unwrap();
     let reply = state
         .accept_capture(c, &args, reply, &receipt, Some(body.into()))
         .unwrap();
@@ -50,9 +56,10 @@ fn publish_fixture(bank: &mut Bank, c: &Settings, uid: &str, body: &str, n: u64)
         c,
         ROOT,
         &"e".repeat(64),
-        SID,
+        session,
         public,
         snapshot,
+        name,
         bank.last_time.unwrap_or(10.),
     )?;
     assert_eq!(row["writer_authorized"], false);
@@ -571,9 +578,12 @@ fn verified_thirteen_sources_with_synthetic_read_receipts() {
         &crate::profile::pinned(&root.join("rust-session.json"), &session, 1 << 20).unwrap(),
     )
     .unwrap();
-    let (_, grants) =
+    let (_, grants, names) =
         crate::session::sources::live_identity(root, field(&launch, "seal").unwrap()).unwrap();
     assert_eq!(grants, json!(cfg.targets));
+    let common = cfg.targets.iter().find(|(_, t)| t.kind == "CommonModule").unwrap().0;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[common], "UnifiedCommonModule");
     assert_eq!(cfg.targets.len(), 13);
     let mut bank = Bank::default();
     let mut pages = 0;
@@ -588,7 +598,7 @@ fn verified_thirteen_sources_with_synthetic_read_receipts() {
         assert!(
             matches!(bank.plan(if common {OPEN} else {OPEN_EDITOR},&a,&cfg,Some(SID),11.),Ok(Action::Read(id)) if id==*uid)
         );
-        let row = capture(&mut bank, &cfg, uid, source, i as u64 + 1);
+        let row = publish_bound(&mut bank, &cfg, uid, source, i as u64 + 1, SID, names.get(uid).cloned()).unwrap();
         assert_eq!(row["source_sha256"], t.initial);
         assert_eq!(row["property_uuid"], t.wire["property_uuid"]);
         let mut args = json!({"source_domain":DOMAIN,"capture_id":row["capture_id"],"count":16384});
@@ -661,6 +671,8 @@ fn incoming_uses_the_current_capture_per_object_and_retires_changed_sources() {
     assert_eq!(first["native_read_performed"], false);
     assert_eq!(first["incoming"]["other_scanned_modules"], 2);
     assert_eq!(first["incoming"]["total"], 1);
+    assert_eq!(first["incoming"]["qualifier_matches_metadata"], true);
+    assert_eq!(first["incoming"]["metadata_candidates"], 1);
     let hit = &first["incoming"]["matches"][0];
     assert_eq!(hit["caller"], "Печать");
     assert_eq!(hit["line"], 2);
@@ -687,6 +699,43 @@ fn incoming_uses_the_current_capture_per_object_and_retires_changed_sources() {
     assert!(matches!(bank.plan(CONTEXT,&args,&c,Some(SID),11.),Err("BSL_INCOMING_STALE")));
     bank.retire();
     assert!(bank.plan(CONTEXT,&args,&c,Some(SID),11.).is_err());
+}
+
+#[test]
+fn incoming_reconnect_requires_both_fresh_handles_even_when_text_is_identical() {
+    let doc = "00000000-0000-0000-0000-000000000003";
+    let module = "Procedure Total() Export\nEndProcedure";
+    let text = "Procedure Caller(Val Reports)\n Reports.Total();\nEndProcedure";
+    let mut c = cfg("CommonModule", module);
+    c.targets.insert(doc.into(), cfg("Document", text).targets.remove(OBJ).unwrap());
+    let mut bank = Bank::default();
+    let query = |goal: &Value| json!({"method_name":"Total","source_domain":DOMAIN,
+        "capture_id":goal["capture_id"],"object_uuid":OBJ,"property_uuid":PROP,
+        "incoming":{"qualifier":"Reports","expected_sha256":goal["source_sha256"],
+            "revision":goal["capture_version"]}});
+    let old = publish_bound(&mut bank, &c, OBJ, module, 1, SID, Some("Reports".into())).unwrap();
+    let source = publish_bound(&mut bank, &c, doc, text, 2, SID, None).unwrap();
+    let result = reply(&mut bank, &c, CONTEXT, query(&old));
+    assert_eq!(result["incoming"]["matches"][0]["receiver_conflict"], "parameter");
+    assert_eq!(result["incoming"]["qualifier_matches_metadata"], true);
+    assert_eq!(result["incoming"]["metadata_candidates"], 0);
+    bank.retire();
+    let sid = "cccccccccccccccccccccccccccccccc";
+    let next = publish_bound(&mut bank, &c, OBJ, module, 3, sid, Some("Reports".into())).unwrap();
+    assert_ne!(old["operation_id"], next["operation_id"]);
+    assert!(bank.plan(CONTEXT, &query(&old), &c, Some(sid), 11.).is_err());
+    let page = json!({"source_domain":DOMAIN,"capture_id":source["capture_id"],"count":1});
+    assert!(bank.plan(EDITOR_PAGE, &page, &c, Some(sid), 11.).is_err());
+    let read = |b: &mut Bank| match b.plan(CONTEXT, &query(&next), &c, Some(sid), 11.).unwrap() {
+        Action::Reply(row) => row["incoming"].clone(),
+        _ => panic!("unexpected native read"),
+    };
+    assert_eq!(read(&mut bank)["other_scanned_modules"], 0);
+    let fresh = publish_bound(&mut bank, &c, doc, text, 4, sid, None).unwrap();
+    let incoming = read(&mut bank);
+    assert_eq!(incoming["total"], 1);
+    assert_eq!(incoming["inputs"][0]["capture_id"], fresh["capture_id"]);
+    assert_ne!(fresh["capture_id"], source["capture_id"]);
 }
 
 #[test]

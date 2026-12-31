@@ -27,6 +27,7 @@ pub(super) struct Bank {
     last_time: Option<f64>,
 }
 struct Entry {
+    common_name: Option<String>,
     meta: Value,
     snapshot: Option<Snapshot>,
     index: Option<LiveIndex>,
@@ -293,7 +294,7 @@ impl Bank {
                 e.index.as_ref().map(|index| (index, &e.meta["capture_id"]))
             });
             let extra = entry.index.as_ref().ok_or("LIVE_UNINDEXABLE")?
-                .incoming(a, sources, cfg.targets.len(), at)?;
+                .incoming(a, sources, cfg.targets.len(), at, entry.common_name.as_deref().ok_or(BAD)?)?;
             row["incoming"] = extra;
         }
         Ok(Action::Reply(bounded(row)?))
@@ -307,10 +308,12 @@ impl Bank {
         sid: &str,
         id: String,
         snap: Snapshot,
+        common_name: Option<String>,
         at: f64,
     ) -> Check<Value> {
         let target = cfg.targets.get(&snap.uid).ok_or(BAD)?;
         let common = target.kind == "CommonModule";
+        need(common == common_name.is_some(), "LIVE_IDENTITY")?;
         need(
             hex(&id, 32)
                 && hex(sid, 32)
@@ -382,6 +385,7 @@ impl Bank {
         }
         self.closed = None;
         self.entries.push_back(Entry {
+            common_name,
             meta: meta.clone(),
             snapshot: Some(snap),
             index,
@@ -408,7 +412,7 @@ impl Editor {
                 .ok_or("LIVE_ATTACH_REQUIRED")?;
             need(self.state.readback.is_none(), "EDITOR_READBACK_REQUIRED")?;
             let owner = self.owner.live_terminal().ok_or("LIVE_TERMINAL_DISABLED")?;
-            let (_, pin) = self.owner.live_identity(&self.cfg)?;
+            let (_, pin, _) = self.owner.live_identity(&self.cfg)?;
             self.live
                 .as_ref()
                 .ok_or(BAD)?
@@ -493,10 +497,16 @@ impl Editor {
             Action::Read(uid) => uid,
         };
         let sid = self.state.session.clone().ok_or_else(|| self.refuse(BAD))?;
-        let (root, pin) = self
+        let (root, pin, mut names) = self
             .owner
             .live_identity(&self.cfg)
             .map_err(|code| self.refuse(code))?;
+        let common_name = names.remove(&uid);
+        if !self.cfg.targets.get(&uid).is_some_and(|target|
+            (target.kind == "CommonModule") == common_name.is_some())
+        {
+            return Err(self.refuse("LIVE_IDENTITY"));
+        }
         let expected = self
             .state
             .source(&self.cfg, &uid)
@@ -521,7 +531,7 @@ impl Editor {
                 id != public_id && !self.state.captures.contains_key(&public_id),
                 BAD,
             )?;
-            let row = bank.publish(&self.cfg, &root, &pin, &sid, public_id, snap, at)?;
+            let row = bank.publish(&self.cfg, &root, &pin, &sid, public_id, snap, common_name, at)?;
             let end = now()?;
             bank.prune(end)?;
             need(end < at + 60., EXPIRED)?;

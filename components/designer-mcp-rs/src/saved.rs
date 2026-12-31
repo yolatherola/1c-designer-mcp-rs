@@ -208,7 +208,7 @@ pub struct Reader {
     domain: &'static str,
     root: String,
     properties: BTreeMap<String, String>,
-    common: std::collections::BTreeSet<String>,
+    common: BTreeMap<String, String>,
     session: String,
     state: Mutex<State>,
 }
@@ -239,7 +239,7 @@ pub(crate) struct LiveIndex {
 impl LiveIndex {
     pub(crate) fn incoming<'a>(
         &self, args: &Value, sources: impl Iterator<Item = (&'a Self, &'a Value)>,
-        granted: usize, at: f64,
+        granted: usize, at: f64, common_name: &str,
     ) -> Check<Value> {
         let mut candidates = Vec::new();
         for (index, capture) in sources {
@@ -248,7 +248,7 @@ impl LiveIndex {
                 "BSL_INCOMING_SCOPE")?;
             candidates.push((&index.observation, Some(capture)));
         }
-        incoming::query(args, &self.observation, candidates.into_iter(), granted, at)
+        incoming::query(args, &self.observation, candidates.into_iter(), granted, at, common_name)
     }
 
     pub(crate) fn build(meta: &Value, body: &str, revision: u64) -> Check<Self> {
@@ -311,10 +311,11 @@ impl Reader {
     fn new(db: Db, domain: &'static str) -> Check<Self> {
         let (root, grants) = db.identity()?;
         let mut properties = BTreeMap::new();
-        let mut common = std::collections::BTreeSet::new();
+        let mut common = BTreeMap::new();
         for (id, grant) in grants.as_object().ok_or(BAD)? {
             if grant["kind"] == "CommonModule" {
-                common.insert(id.clone());
+                let name = grant["metadata_name"].as_str().ok_or("SAVED_SCOPE")?;
+                common.insert(id.clone(), name.to_owned());
             }
             let prop = grant["wire"]["property_uuid"].as_str().ok_or(BAD)?;
             need(uuid(id) && uuid(prop) && prop != id, BAD)?;
@@ -410,7 +411,8 @@ impl Reader {
                         .properties
                         .iter()
                         .all(|(id, p)| grants[id]["wire"]["property_uuid"] == *p
-                            && self.common.contains(id) == (grants[id]["kind"] == "CommonModule")),
+                            && self.common.contains_key(id) == (grants[id]["kind"] == "CommonModule")
+                            && self.common.get(id).is_none_or(|name| grants[id]["metadata_name"] == *name)),
                 "SAVED_SCOPE",
             )?;
             let t = now()?;
@@ -461,10 +463,10 @@ impl Reader {
  "source_kind":if self.domain=="main_saved"{"editable"}else{"database"}});
                 let mut result = index::query(&s.records, &scope, a, t)?;
                 if a.get("incoming").is_some() {
-                    need(self.common.contains(id), "BSL_INCOMING_COMMON_REQUIRED")?;
+                    let common_name = self.common.get(id).ok_or("BSL_INCOMING_COMMON_REQUIRED")?;
                     let target = s.records.iter().find(|r| r.id == id).ok_or("BSL_INCOMING_STALE")?;
                     let extra = incoming::query(a, target, s.records.iter().map(|r| (r, None)),
-                        self.properties.len(), t)?;
+                        self.properties.len(), t, common_name)?;
                     result["incoming"] = extra;
                 }
                 result

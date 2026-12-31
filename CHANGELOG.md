@@ -2,6 +2,11 @@
 
 ## 2026-12-31
 
+### Проверка имени общего модуля / Common module name checks
+
+- Поиск входящих вызовов сверяет имя с UUID общего модуля и отмечает возможные совпадения с переменными и параметрами. Тесты `incoming_` доступны без 1С. Чтение реальных метаданных требует отдельного стенда.
+- Incoming call search checks the name against the pinned module descriptor and flags potential receiver conflicts. Offline tests cover lexical matching and session renewal. Reading a real configuration requires a separate fixture.
+
 ### Поиск вызовов между модулями / Cross-module caller search
 
 - Параметр `incoming` в `saved_get_context` и `live_get_context` ищет явные вызовы экспортного метода по прочитанным модулям. Сохранённые модули и снимки редактора проверяются раздельно. Команды возвращают возможные связи и число пропущенных модулей. Новые [примеры](README.md) работают без 1С.

@@ -275,10 +275,32 @@ pub(super) struct Seed {
 }
 
 impl Seed {
-    pub(super) fn saved_identity(&self) -> Check<(String, Value)> {
+    fn root_uuid(&self) -> Check<String> {
         let data = read(&self.dir.join("seed"), &self.files, "Configuration.xml")?;
-        let root = descriptor(&data, "Configuration", "EditorFixture", &Value::Null, None)?;
-        Ok((root, self.grants.clone()))
+        descriptor(&data, "Configuration", "EditorFixture", &Value::Null, None)
+    }
+
+    // view() already matched each descriptor's class, Name and UUID to
+    // the pinned target list. Keep names outside the editor write grants.
+    fn common_names(&self) -> Check<BTreeMap<String, String>> {
+        let mut names = BTreeMap::new();
+        for item in self.targets.as_array().ok_or("SOURCE_LIST")? {
+            if item["kind"] == "CommonModule" {
+                let id = field(item, "uuid")?;
+                let name = field(item, "name")?;
+                need(self.grants[id]["kind"] == "CommonModule" && ident(name)
+                    && names.insert(id.to_owned(), name.to_owned()).is_none(), "SOURCE_NAME")?;
+            }
+        }
+        Ok(names)
+    }
+
+    pub(super) fn saved_identity(&self) -> Check<(String, Value)> {
+        let mut grants = self.grants.clone();
+        for (id, name) in self.common_names()? {
+            grants[&id]["metadata_name"] = json!(name);
+        }
+        Ok((self.root_uuid()?, grants))
     }
     // Both prepared and verified-exit readers use the same validated allowlist.
     // The two independently derived source sets must have agreed before this call.
@@ -386,8 +408,10 @@ impl Seed {
     }
 }
 
-pub(crate) fn live_identity(root: &Path, seal: &str) -> Check<(String, Value)> {
-    seed(root, seal)?.saved_identity()
+pub(crate) fn live_identity(root: &Path, seal: &str) -> Check<(String, Value, BTreeMap<String, String>)> {
+    let seed = seed(root, seal)?;
+    let names = seed.common_names()?;
+    Ok((seed.root_uuid()?, seed.grants, names))
 }
 
 pub(super) fn seed(root: &Path, seal: &str) -> Check<Seed> {

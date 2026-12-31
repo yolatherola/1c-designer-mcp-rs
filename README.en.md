@@ -10,6 +10,8 @@ With the corresponding profiles, `saved_search_symbols` and `saved_get_context` 
 
 For a unique exported method in a common module, add an optional `incoming` object to `saved_get_context` or `live_get_context`. Supply `qualifier` (the name before the dot), `expected_sha256` (the target's `source_sha256`) and `revision` (saved revision or live `capture_version`). The search looks for qualified calls in other fresh observations of that same binding. It never combines saved and live sources. A name match is a candidate since a variable can have the same name as a module. Check `omitted_modules`, `valid_until` and `truncated` before relying on an empty or partial result.
 
+`qualifier_matches_metadata` compares the qualifier with the common module name bound to its UUID in the validated descriptors. `total` includes all lexical matches. `metadata_candidates` counts name matches without a detected `receiver_conflict`. A parameter, a local or module variable, a loop variable or a simple assignment can introduce a conflict. The check is lexical and ignores execution order. `global_resolution` stays `UNVERIFIED`.
+
 Run these examples on Windows x64 without a 1C session. The first two commands use synthetic modules and simulated editor receipts. The last runs a [Rust client](components/designer-mcp-rs/tests/stdio/template_batch.rs) against temporary XML files.
 
 ```powershell

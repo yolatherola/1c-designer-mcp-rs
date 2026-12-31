@@ -107,6 +107,7 @@ fn fixture(text: &str) -> (Reader, Value) {
         grants[id(n)] = json!({"kind":if n == 2 {"CommonModule"} else {"Document"},
             "wire":{"property_uuid":PROP}});
     }
+    grants[id(2)]["metadata_name"] = json!("Итоги");
     let r = Reader::new(
         Db::Fake(Fake {
             root: id(0),
@@ -280,6 +281,49 @@ fn incoming_args(b: &Value, row: &Value) -> Value {
 }
 
 #[test]
+fn incoming_distinguishes_named_target_from_parameters_variables_and_assignments() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    let mut args = incoming_args(&b, &goal);
+    fake(&mut r).text = concat!(
+        "Процедура Печать(Знач Первый, // хвост\n Знач иТоГи = Неопределено)\n Итоги.Итог();\nКонецПроцедуры\n",
+        "Процедура Вторая()\n Перем А,\n Итоги; Итоги.Итог();\nКонецПроцедуры\n",
+        "Procedure Third()\n Итоги = Make(); Итоги.Итог();\nEndProcedure\n",
+        "Procedure Fourth(Val X = \", Итоги\")\n // Var Итоги;\n s = \"Итоги = x;\"; Итоги.Итог(); Чужой.Итог();\nEndProcedure\n",
+        "Процедура ЦиклПоСтрокам()\nДля Каждого Итоги Из Список Цикл\nИтоги.Итог();\nКонецЦикла;\nКонецПроцедуры"
+    ).into();
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    fake(&mut r).text = "Var ИТОГИ Export;\nProcedure Fifth()\n Итоги.Итог();\nEndProcedure".into();
+    r.call(OBSERVE, target(&b, 3)).unwrap();
+    let out = r.call(CONTEXT, args.clone()).unwrap();
+    let q = &out["incoming"];
+    assert_eq!(q["qualifier_matches_metadata"], true);
+    assert_eq!(q["metadata_candidates"], 1);
+    assert_eq!(q["total"], 6);
+    assert_eq!(q["global_resolution"], "UNVERIFIED");
+    let reasons: Vec<_> = q["matches"].as_array().unwrap().iter()
+        .map(|site| site["receiver_conflict"].as_str()).collect();
+    assert_eq!(reasons, [Some("parameter"), Some("local_variable"), Some("assignment"),
+                         None, Some("loop_variable"), Some("module_variable")]);
+    args["incoming"]["qualifier"] = json!("Чужой");
+    let out = r.call(CONTEXT, args).unwrap();
+    assert_eq!(out["incoming"]["qualifier_matches_metadata"], false);
+    assert_eq!(out["incoming"]["metadata_candidates"], 0);
+    assert_eq!(out["incoming"]["total"], 1);
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn incoming_name_drift_invalidates_saved_scope() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    fake(&mut r).grants[id(2)]["metadata_name"] = json!("Другое");
+    assert_eq!(r.call(OPEN, json!({})).unwrap_err()["code"], "SAVED_SCOPE");
+    assert!(r.call(CONTEXT, incoming_args(&b, &goal)).is_err());
+    assert!(r.state.lock().unwrap().records.is_empty());
+}
+
+#[test]
 fn incoming_uses_only_fresh_observations_and_no_implicit_reads() {
     let (mut r, b) = fixture(EXPORTED);
     let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
@@ -364,6 +408,7 @@ fn incoming_bounds_returned_sites_but_counts_all_calls() {
     r.call(OBSERVE, target(&b, 1)).unwrap();
     let out = r.call(CONTEXT, incoming_args(&b, &goal)).unwrap();
     assert_eq!(out["incoming"]["total"], 70);
+    assert_eq!(out["incoming"]["metadata_candidates"], 70);
     assert_eq!(out["incoming"]["matches"].as_array().unwrap().len(), 64);
     assert_eq!(out["incoming"]["truncated"], true);
 }

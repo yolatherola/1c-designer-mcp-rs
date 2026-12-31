@@ -441,15 +441,15 @@ impl Channel {
     pub fn managed(&self) -> bool {
         self.managed.is_some()
     }
-    pub(crate) fn live_identity(&self, cfg: &Settings) -> Check<(String, String)> {
+    pub(crate) fn live_identity(&self, cfg: &Settings) -> Check<(String, String, BTreeMap<String, String>)> {
         need(
             self.managed() && self.nonce.is_some(),
             "LIVE_BINARY_OWNER_REQUIRED",
         )?;
         self.verify(cfg)?;
-        let (root, grants) = crate::session::sources::live_identity(&cfg.root, &cfg.seal)?;
+        let (root, grants, names) = crate::session::sources::live_identity(&cfg.root, &cfg.seal)?;
         need(grants == json!(cfg.targets), "LIVE_GRANTS")?;
-        Ok((root, self.pin.clone()))
+        Ok((root, self.pin.clone(), names))
     }
     pub fn create_journal(&self, cfg: &Settings) -> Check<crate::journal::Journal> {
         self.verify(cfg)?;

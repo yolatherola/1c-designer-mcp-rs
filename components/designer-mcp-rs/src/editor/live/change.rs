@@ -330,7 +330,7 @@ impl Session {
             "repository_mutations_authorized":false,"index_status":"INDEXED"
         });
         let index = LiveIndex::build(&meta, snap.text.snapshot_text().map_err(|_| EXPIRED)?, snap.sequence)?;
-        self.entry = Some(Entry { meta:meta.clone(), snapshot:Some(snap), index:Some(index),
+        self.entry = Some(Entry { common_name:None, meta:meta.clone(), snapshot:Some(snap), index:Some(index),
                                   deadline:at+60., common:false });
         Ok(meta)
     }
@@ -581,7 +581,7 @@ mod tests {
         let text = Capture::from_verified_reply(body.into(), &digest, 1, 32).unwrap();
         let snapshot = Snapshot {uid:object.into(), source:digest, text, version:1,
                                  sequence:7, flags:32};
-        Entry {meta, snapshot:Some(snapshot), index:Some(index), deadline:70., common:false}
+        Entry {common_name:None, meta, snapshot:Some(snapshot), index:Some(index), deadline:70., common:false}
     }
 
     #[test]

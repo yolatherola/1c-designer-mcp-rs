@@ -274,6 +274,9 @@ pub(super) fn parse(text: &str) -> Check<Module> {
         });
         i += 1;
     }
+    if site_budget != 0 {
+        incoming::annotate(&code, &mut methods);
+    }
     Ok(Module { methods, sites_complete: site_budget != 0 })
 }
 fn symbol(r: &Observation, m: &Method, scope: &Value, t: f64) -> Value {
