@@ -423,6 +423,42 @@ impl Expected {
     }
 }
 
+/// The size comes from the protocol, never from the peer. Keep this on the
+/// private pipe worker so the caller's existing deadline covers both reads.
+pub(crate) fn read_edit_frame(input: &mut impl Read, pin: &str) -> Check<Vec<u8>> {
+    let mut raw = vec![0; SIZE];
+    input.read_exact(&mut raw).map_err(|_| "WIRE_EOF")?;
+    need(sha256(&raw) == pin, "WIRE_PIN")?;
+    Ok(raw)
+}
+
+/// Validate the same binary result as a supervised call, using only the
+/// sealed session and reserved edit for expectations. Never return the body.
+pub(crate) fn verify_edit_frame(
+    raw: &[u8],
+    nonce: &str,
+    target: &Value,
+    intent: &Intent,
+    units: usize,
+) -> Check<()> {
+    let expected = Expected {
+        packet: None,
+        lifecycle: None,
+        compile: None,
+        nonce: nonce.to_owned(),
+        sequence: u32::try_from(intent.sequence).map_err(|_| "WIRE_SEQUENCE")?,
+        uid: intent.uid.clone(),
+        target: target.clone(),
+        digest: intent.candidate.clone(),
+        edit: Some((intent.clone(), units)),
+    };
+    let result = expected.decode(raw)?;
+    need(
+        result["afterFlags"] == 36 && raw[60..64] == 15000u32.to_le_bytes(),
+        "WIRE_EDIT_RESULT",
+    )
+}
+
 fn send(out: &mut impl Write, value: &Value) -> Check<()> {
     writeln!(out, "{value}")
         .and_then(|_| out.flush())
@@ -839,6 +875,31 @@ mod tests {
             std::fs::remove_file(path).unwrap();
             std::fs::remove_dir(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn existing_edit_binds_the_entire_frame_to_the_reserved_intent() {
+        let (expected, raw) = fixture(true);
+        let (mut edit, units) = expected.edit.unwrap();
+        let check = |frame: &[u8], i: &Intent| {
+            verify_edit_frame(frame, &expected.nonce, &expected.target, i, units)
+        };
+        let pin = sha256(&raw);
+        let mut stream = raw.as_slice();
+        check(&read_edit_frame(&mut stream, &pin).unwrap(), &edit).unwrap();
+        assert!(stream.is_empty());
+        assert!(read_edit_frame(&mut &raw[..SIZE - 1], &pin).is_err());
+        assert!(read_edit_frame(&mut raw.as_slice(), &"0".repeat(64)).is_err());
+        // Even a peer that computes a new frame hash must not change any
+        // binding, flags, result, text, revision, or target.
+        for offset in [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+                       64, 96, 170, 300, END, END + 4, END + 76, END + 148, SIZE - 1] {
+            let mut bad = raw.clone();
+            bad[offset] ^= if offset == 48 { 4 } else { 1 };
+            assert!(check(&bad, &edit).is_err(), "offset {offset}");
+        }
+        edit.sequence += 1 << 32;
+        assert!(check(&raw, &edit).is_err());
     }
 
     #[test]

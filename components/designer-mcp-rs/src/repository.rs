@@ -8,6 +8,7 @@ use crate::{
 };
 use serde::Deserialize;
 pub(crate) mod actions;
+pub(crate) mod observation;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -167,6 +168,9 @@ impl Reader {
         self.read_at(id, version)
     }
     fn read_at(&self, id: &str, version: Option<u64>) -> Check<Value> {
+        self.inspect_selected(id, version, None)
+    }
+    fn inspect_selected(&self, id: &str, version: Option<u64>, main: Option<bool>) -> Check<Value> {
         let p = &self.p;
         let target = p
             .targets
@@ -225,6 +229,17 @@ impl Reader {
                         "REPOSITORY_BUDGET",
                     )?;
                     result["history"] = history;
+                }
+                if let Some(main) = main {
+                    need(
+                        selected.version == 2
+                            && result["actorVerified"] == true
+                            && result["capture"] == "free"
+                            && result["history"]["newVersionMembers"] == json!([id])
+                            && result["history"]["authorAndCommentVerified"] == true,
+                        "SAVED_COMMIT_SCOPE",
+                    )?;
+                    result = self.committed_pair(db, id, &result, main)?;
                 }
                 need(
                     self.check()? == paths

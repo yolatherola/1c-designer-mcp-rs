@@ -10,11 +10,13 @@ mod platform;
 mod profile;
 mod repository;
 mod resource;
+mod saved;
 mod session;
 mod storage;
 #[cfg(test)]
 mod tests;
 use profile::Profile;
+use editor::live::change as live_change;
 use repository::actions;
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
@@ -31,6 +33,8 @@ const MODULE: &str = "read_applied_module";
 const CAPTURE: &str = "read_repository_capture";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum ReadProfile {
+    LiveChange(Box<std::sync::Mutex<live_change::Session>>, bool),
+    Saved(Box<saved::Reader>),
     Clients(platform::Clients),
     Layout(layout::Reader),
     Repository(Box<repository::Reader>),
@@ -41,6 +45,8 @@ enum ReadProfile {
 impl ReadProfile {
     fn tool(&self) -> &'static str {
         match self {
+            Self::LiveChange(..) => live_change::APPLY,
+            Self::Saved(_) => saved::HEALTH,
             Self::Verified(_) => MODULE,
             Self::Layout(_) => layout::INSPECT,
             Self::Clients(_) => platform::RESOLVE,
@@ -52,6 +58,8 @@ impl ReadProfile {
 
     fn read(&self, id: &str) -> resource::Check<Value> {
         match self {
+            Self::LiveChange(..) => Err("EDITOR_SCOPE"),
+            Self::Saved(_) => Err("SAVED_SCOPE"),
             Self::Closed(p) => p.read(id),
             Self::Layout(_) => Err("FORM_LAYOUT_ARGUMENTS_OR_SOURCE_REJECTED"),
             Self::Clients(_) => Err("CLIENT_ARGUMENTS"),
@@ -125,6 +133,16 @@ impl Server {
     }
 
     fn call(&self, name: &str, a: Value) -> Result<Value, Value> {
+        if let Some(ReadProfile::LiveChange(session, _)) = &self.profile {
+            if name != STATUS {
+                return session.try_lock().map_err(|_| json!({"code":"EDITOR_BUSY"}))?.call(name, a);
+            }
+        }
+        if let Some(ReadProfile::Saved(reader)) = &self.profile {
+            if name != STATUS {
+                return reader.call(name, a);
+            }
+        }
         if let Some(ReadProfile::Clients(clients)) = &self.profile {
             if name != STATUS {
                 return clients.call(name, a);
@@ -190,7 +208,10 @@ impl Server {
             }
             return result;
         }
-        if editor::TOOLS.contains(&name) || name == editor::COMPILE {
+        if editor::TOOLS.contains(&name)
+            || name == editor::COMPILE
+            || editor::live::TOOLS.contains(&name)
+        {
             let Some(editor) = &self.editor else {
                 return Err(json!({"code":"EDITOR_UNAVAILABLE"}));
             };
@@ -232,6 +253,10 @@ impl Server {
                 status["common_module_operations"]["tools"][editor::COMPILE] =
                     json!({"configured":true,"context":"Server","automaticRetry":false});
             }
+            if let Some(ReadProfile::LiveChange(session, _)) = &self.profile {
+                status["existing_editor"] = session.try_lock().map(|s| s.status())
+                    .unwrap_or_else(|_| json!({"configured":true,"needs_review":true}));
+            }
             if let Some(ReadProfile::Clients(clients)) = &self.profile {
                 status["clientPlatforms"] = clients.status();
             }
@@ -260,6 +285,9 @@ impl Server {
                 status["common_module_operations"]["tools"][READ]["configured"] = json!(false);
                 status["selected_metadata"] = json!({"configured":true,"sourceDomains":["MainConfiguration"],"closeUnknown":self.unknown.load(Ordering::Acquire),
                     "readOnly":true,"durable_status_tool":"read_metadata_status","automaticRetry":false});
+            }
+            if let Some(ReadProfile::Saved(reader)) = &self.profile {
+                status["saved_operations"] = reader.status();
             }
             return Ok(status);
         }
@@ -322,6 +350,14 @@ impl ServerHandler for Server {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
+        if let Some(ReadProfile::LiveChange(_, syntax)) = &self.profile {
+            if name != STATUS {
+                return live_change::tool(name, *syntax);
+            }
+        }
+        if matches!(self.profile, Some(ReadProfile::Saved(_))) && name != STATUS {
+            return saved::tool(name);
+        }
         if matches!(self.profile, Some(ReadProfile::Clients(_))) && name != STATUS {
             return platform::tool(name);
         }
@@ -356,6 +392,14 @@ impl ServerHandler for Server {
         if self.editor.is_some() && editor::TOOLS.contains(&name) {
             return editor::tool(name);
         }
+        if editor::live::TOOLS.contains(&name)
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.lock().is_ok_and(|e| e.live_enabled(name)))
+        {
+            return editor::live::tool(name);
+        }
         if matches!(name, READ | MODULE | CAPTURE)
             && !self.profile.as_ref().is_some_and(|p| p.tool() == name)
         {
@@ -376,9 +420,12 @@ impl ServerHandler for Server {
             [STATUS, READ, MODULE, CAPTURE]
                 .into_iter()
                 .chain(editor::TOOLS)
+                .chain(editor::live::TOOLS)
+                .chain([live_change::APPLY])
                 .chain([editor::COMPILE])
                 .chain(metadata::TOOLS)
                 .chain(layout::TOOLS)
+                .chain(saved::TOOLS)
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)
                 .chain([
@@ -430,6 +477,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", session::sources::plan(&args)?);
         return Ok(());
     }
+    if args.first().is_some_and(|s| s == "--editor-change-witness") {
+        println!("{}", editor::live::change::witness::run(&args)?);
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "--observe-editor-capture") {
+        println!("{}", repository::observation::run(&args)?);
+        return Ok(());
+    }
     if args.first().is_some_and(|s| s == "--observe-owned-edit") {
         println!("{}", session::observe_edit(&args)?);
         return Ok(());
@@ -460,14 +515,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{report}");
         return Ok(());
     }
+    if args.first().is_some_and(|s| s == "--inspect-editor-change") {
+        println!("{}", live_change::inspect::run(&args)?);
+        return Ok(());
+    }
     if args.first().is_some_and(|s| s == "--inspect-editor") {
         let report = inspect::run(&args)?;
         println!("{report}");
         return Ok(());
     }
-    let (profile, editor) = if args
+    let (profile, editor) = if args.first().is_some_and(|s| s == "--live-change") {
+        let session = live_change::Session::open(&args)?;
+        let syntax = session.syntax_enabled();
+        (Some(ReadProfile::LiveChange(Box::new(std::sync::Mutex::new(session)), syntax)), None)
+    } else if args
         .first()
-        .is_some_and(|s| s == "--editor" || s == "--owned-editor")
+        .is_some_and(|s| s == "--editor" || s == "--owned-editor" || s == "--live-modules")
     {
         (
             None,
@@ -488,6 +551,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if args.first().is_some_and(|s| s == "--client-platforms") {
             (
                 Some(ReadProfile::Clients(platform::Clients::open(&args)?)),
+                None,
+            )
+        } else if args.first().is_some_and(|s| s == "--saved-modules") {
+            (
+                Some(ReadProfile::Saved(Box::new(saved::Reader::open(&args)?))),
                 None,
             )
         } else if args.first().is_some_and(|s| s == "--form-layout") {

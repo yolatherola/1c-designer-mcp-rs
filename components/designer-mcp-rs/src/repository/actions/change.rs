@@ -173,6 +173,57 @@ impl Job<'_> {
     }
 }
 impl Reader {
+    // The closed two-version fixture has a committed Main and a different,
+    // still applied DB module. No write operation is exposed to saved sessions.
+    pub(crate) fn committed_identity(&self) -> Check<(String, Value)> {
+        let target = &self.p.targets[0];
+        need(
+            target.class_uuid == MODULE && self.module_version()? == 2,
+            "SAVED_COMMIT_REQUIRED",
+        )?;
+        let check = self.read_at(&target.object_uuid, Some(2))?;
+        need(
+            check["capture"] == "free" && check["actorVerified"] == true,
+            "SAVED_COMMIT_SCOPE",
+        )?;
+        Ok((
+            self.p.root_uuid.clone(),
+            json!({(target.object_uuid.clone()):{"wire":{"property_uuid":"d5963243-262e-4398-b4d7-fb16d06484f6"}}}),
+        ))
+    }
+    pub(crate) fn committed_source(&self, id: &str, main: bool) -> Check<Value> {
+        need(
+            id == self.p.targets[0].object_uuid && self.module_version()? == 2,
+            "SAVED_COMMIT_SCOPE",
+        )?;
+        let v = self.inspect_selected(id, Some(2), Some(main))?;
+        need(self.module_version()? == 2, "SAVED_COMMIT_DRIFT")?;
+        Ok(v)
+    }
+    pub(in crate::repository) fn committed_pair(
+        &self,
+        db: &mut std::fs::File,
+        id: &str,
+        proof: &Value,
+        main: bool,
+    ) -> Check<Value> {
+        let plan = self.p.actions.as_ref().ok_or(SCOPE)?;
+        let change = plan.change()?;
+        let name = &paths(&plan.module, &plan.document)[1];
+        need(
+            proof["history"]["content"]["storedModuleSha256"] == change.next_sha256,
+            "SAVED_COMMIT_DRIFT",
+        )?;
+        let grant = crate::storage::SavedPair {
+            applied: plan.baseline.get(name).ok_or(SCOPE)?,
+            saved: &change.next_sha256,
+            main,
+            already_read: proof["databaseRead"]["physicalBytesRead"]
+                .as_u64()
+                .ok_or("REPOSITORY_BUDGET")?,
+        };
+        crate::storage::repository_pair(db, id, &plan.module, Some(grant))
+    }
     pub(crate) fn change_enabled(&self) -> bool {
         self.p.actions.as_ref().is_some_and(|p| p.change.is_some())
     }

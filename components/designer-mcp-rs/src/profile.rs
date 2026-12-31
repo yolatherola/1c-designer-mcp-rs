@@ -1,4 +1,5 @@
 //! Explicit, pinned, local, closed synthetic workspaces only.
+pub(crate) mod review;
 use crate::{
     resource::{Check, need},
     storage::{self, hash},
@@ -45,6 +46,10 @@ use windows_sys::Win32::{
 };
 
 pub(crate) fn single_file(f: &File) -> Check<()> {
+    single_len(f).map(|_| ())
+}
+
+fn single_len(f: &File) -> Check<u64> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the File remains borrowed and the output structure is writable.
     let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
@@ -53,10 +58,18 @@ pub(crate) fn single_file(f: &File) -> Check<()> {
             && info.nNumberOfLinks == 1
             && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
         "FILE_IDENTITY",
-    )
+    )?;
+    Ok((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow))
 }
 
 pub(crate) fn local(path: &Path) -> Check<()> {
+    if let Some(result) = review::local_entry(path) {
+        return result;
+    }
+    local_direct(path)
+}
+
+fn local_direct(path: &Path) -> Check<()> {
     let mut parts = path.components();
     let Some(Component::Prefix(p)) = parts.next() else {
         return Err("LOCAL_PATH");
@@ -85,6 +98,9 @@ pub(crate) fn local(path: &Path) -> Check<()> {
     Ok(())
 }
 pub(crate) fn bounded(path: &Path, max: u64) -> Check<Vec<u8>> {
+    if let Some(result) = review::read_entry(path, max) {
+        return result;
+    }
     local(path)?;
     let f = OpenOptions::new()
         .read(true)

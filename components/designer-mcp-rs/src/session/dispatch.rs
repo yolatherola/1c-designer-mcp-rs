@@ -8,7 +8,12 @@ pub(crate) mod supervisor;
 pub(super) const DIR: &str = "rust-dispatch";
 pub(super) const STDIO: &str = "rust-stdio";
 
-fn transport_record(launch: &str, lease: &str, host: &Value, frames: &[Value]) -> Check<Value> {
+pub(super) fn transport_record(
+    launch: &str,
+    lease: &str,
+    host: &Value,
+    frames: &[Value],
+) -> Check<Value> {
     need(!frames.is_empty() && frames.len() <= 63, "STDIO_COUNT")?;
     let raw = serde_json::to_vec(frames).map_err(|_| "STDIO_FRAMES")?;
     Ok(

@@ -167,6 +167,85 @@ pub(super) struct Client {
 }
 
 impl Client {
+    // A close request may arrive at any time. Reject an early request before
+    // it reaches the transport, using the same fixed schedule as the gate.
+    pub(super) fn can_disconnect(
+        &self,
+        scope: &Scope,
+        n: u64,
+        opens: u64,
+        connection: usize,
+    ) -> Check<()> {
+        self.verify()?;
+        let common = scope.control_target.as_deref().ok_or("DISPATCH_COMMON")?;
+        let plan = roundtrip::schedule(&scope.config.targets, common, scope.compiler);
+        let end = (plan.len() as u64)
+            .checked_add(opens)
+            .ok_or("CLIENT_BOUNDARY")?;
+        let boundaries = roundtrip::boundaries(scope.compiler, end)?;
+        need(
+            self.lease.is_some()
+                && self.current.is_some()
+                && self.frames.len() as u64 == n
+                && connection == self.entries.len() + 1
+                && boundaries.get(self.entries.len()) == n.checked_add(1).as_ref()
+                && self.entries.len() < 3,
+            "LIVE_TERMINAL_BOUNDARY",
+        )
+    }
+
+    // Direct::completed publishes this exact frame digest only after the
+    // helper handle signalled exit code zero. check_end verifies the native ACK
+    // separately. An absent PID or a disconnected flag alone is insufficient.
+    pub(super) fn terminal_receipt(
+        &self,
+        scope: &Scope,
+        n: u64,
+        connection: usize,
+    ) -> Check<String> {
+        self.verify()?;
+        need(
+            self.lease.is_none()
+                && self.current.is_some()
+                && (1..=3).contains(&connection)
+                && connection == self.entries.len()
+                && self.frames.len() as u64 == n,
+            "LIVE_TERMINAL",
+        )?;
+        let entry = self.entries.last().ok_or("LIVE_TERMINAL")?;
+        let end = &entry["end"];
+        need(
+            *end == parse(&bounded(&self.stage.join("disconnect.json"), MAX)?)?,
+            "LIVE_TERMINAL",
+        )?;
+        check_end(&self.stage, &self.state, n, end)?;
+        let host = json!({"pid":end["hostPid"],"birth":end["hostBirth"]});
+        let first = if connection == 1 {
+            0
+        } else {
+            usize::try_from(
+                self.entries[connection - 2]["end"]["sequence"]
+                    .as_u64()
+                    .ok_or("LIVE_TERMINAL")?,
+            )
+            .map_err(|_| "LIVE_TERMINAL")?
+        };
+        let record = dispatch::transport_record(
+            &scope.pin,
+            field(entry, "lease")?,
+            &host,
+            self.frames.get(first..).ok_or("LIVE_TERMINAL")?,
+        )?;
+        let digest = sha256(&serde_json::to_vec(&record).map_err(|_| "LIVE_TERMINAL")?);
+        let path = scope
+            .config
+            .root
+            .join(dispatch::STDIO)
+            .join(format!("{connection}.json"));
+        pinned(&path, &digest, MAX)?;
+        Ok(digest)
+    }
+
     pub(super) fn new(scope: &Scope, pid: u32, birth: &str) -> Check<Self> {
         let dir = root_dir(&scope.config.root)?;
         let registry = dir.join(format!("{pid}-{birth}.json"));

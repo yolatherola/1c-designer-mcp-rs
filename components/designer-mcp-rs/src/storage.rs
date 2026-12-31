@@ -1,6 +1,6 @@
 //! Selected reads through the 8.3.8.0 CONFIG, FILES and repository indexes.
-//! No table scan, multi-leaf fallback or writes. Only the two-client repository
-//! comparison reads CONFIGSAVE. Ordinary applied reads still use CONFIG alone.
+//! No table scan, multi-leaf fallback or writes. Ordinary applied reads use
+//! CONFIG alone. Explicit saved Main reads also check the CONFIGSAVE index.
 use crate::resource::{self, Check, need, utf8, utf16, word};
 pub use designer_mcp::sha256 as hash;
 use serde_json::{Value, json};
@@ -442,9 +442,25 @@ pub(crate) fn repository_module<R: Read + Seek>(
     id: &str,
     name: &str,
 ) -> Check<Value> {
+    repository_pair(file, id, name, None)
+}
+
+pub(crate) struct SavedPair<'a> {
+    pub applied: &'a str,
+    pub saved: &'a str,
+    pub main: bool,
+    pub already_read: u64,
+}
+pub(crate) fn repository_pair<R: Read + Seek>(
+    file: &mut R,
+    id: &str,
+    name: &str,
+    grant: Option<SavedPair<'_>>,
+) -> Check<Value> {
     let mut s = Source::new(file)?;
     let key = format!("{id}.0");
     let mut result = json!({});
+    let mut body = None;
     for (table, index) in [("CONFIG", INDEX), ("CONFIGSAVE", "BYNAMENO_CONFIGSAVE")] {
         let t = Config::table(&mut s, table, index)?;
         need(
@@ -463,12 +479,36 @@ pub(crate) fn repository_module<R: Read + Seek>(
                 "REPOSITORY_MODULE_NAME",
             )?;
             let raw = resource::module(&t.inflate(&mut s, &key, MAX_SOURCE)?)?;
-            json!(hash(&raw))
+            let digest = hash(&raw);
+            if grant
+                .as_ref()
+                .is_some_and(|g| g.main == (table == "CONFIGSAVE"))
+            {
+                body = Some(raw);
+            }
+            json!(digest)
         } else {
             Value::Null
         };
     }
-    s.verify()?;
+    let proof = s.verify()?;
+    if let Some(g) = grant {
+        need(
+            g.saved != g.applied
+                && result["CONFIG"] == g.applied
+                && result["CONFIGSAVE"] == g.saved,
+            "SAVED_PAIR_DRIFT",
+        )?;
+        need(
+            proof["physicalBytesRead"]
+                .as_u64()
+                .and_then(|b| b.checked_add(g.already_read))
+                .is_some_and(|b| b <= LIMIT as u64),
+            "REPOSITORY_BUDGET",
+        )?;
+        let text = String::from_utf8(body.ok_or("SAVED_PAIR")?).map_err(|_| "UTF8")?;
+        return Ok(json!({"text":text,"range":proof["rangeSha256"],"main":g.main}));
+    }
     Ok(result)
 }
 
@@ -509,6 +549,18 @@ pub(crate) fn selected<R: Read + Seek>(
     platform: &str,
     target: Option<Module<'_>>,
 ) -> Check<Value> {
+    selected_source(file, id, platform, target, None)
+}
+
+// Keep the original payload inside the verified read. A normalized editor
+// string cannot reconstruct the saved BOM or the mix of line endings.
+pub(crate) fn selected_source<R: Read + Seek>(
+    file: &mut R,
+    id: &str,
+    platform: &str,
+    target: Option<Module<'_>>,
+    saved_main: Option<bool>,
+) -> Check<Value> {
     let mut s = Source::new(file)?;
     let config = Config::open(&mut s)?;
     config.record(&mut s, "root", true)?;
@@ -518,6 +570,26 @@ pub(crate) fn selected<R: Read + Seek>(
             .is_none(),
         "CONFIG_DYNAMIC_UPDATE_UNSUPPORTED",
     )?;
+    // Choose a materialized saved pair only as a unit. The sealed fixture's
+    // baseline matches CONFIG for an empty save index. A sparse or partial
+    // override must not silently change the requested source domain.
+    let config = if saved_main == Some(true) {
+        let save = Config::table(&mut s, "CONFIGSAVE", "BYNAMENO_CONFIGSAVE")?;
+        need(
+            save.record(&mut s, "DynamicallyUpdated", false)?.is_none(),
+            "CONFIG_DYNAMIC_UPDATE_UNSUPPORTED",
+        )?;
+        let descriptor = save.record(&mut s, id, false)?.is_some();
+        let payload = save.record(&mut s, &format!("{id}.0"), false)?.is_some();
+        match (descriptor, payload) {
+            (true, true) => save,
+            (false, false) if save.names.is_empty() => config,
+            (false, false) => return Err("SAVED_SPARSE_INDEX"),
+            _ => return Err("SAVED_PARTIAL_MODULE"),
+        }
+    } else {
+        config
+    };
     let desc = config.inflate(&mut s, id, 4096)?;
     let (kind, name) = if let Some(t) = &target {
         let leaf = t.full.rsplit(".Form.").next().ok_or("MODULE_NAME")?;
@@ -546,6 +618,11 @@ pub(crate) fn selected<R: Read + Seek>(
         None => hash(text.as_bytes()),
     };
     let mut proof = s.verify()?;
+    if let Some(main) = saved_main {
+        need(target.is_some(), "SAVED_GRANT")?;
+        let body = String::from_utf8(raw).map_err(|_| "UTF8")?;
+        return Ok(json!({"text":body,"range":proof["rangeSha256"],"main":main}));
+    }
     let fixed = json!({"table":"CONFIG","index":INDEX,"configSaveRead":false,
         "descriptorKey":id,"textKey":key,"storageLayout":"8.3.8.0","modulePayloadsRead":2,
         "exclusiveReadOnlyHandle":true,"sourceRereadVerified":true,"format":format,"platformSha256":platform});

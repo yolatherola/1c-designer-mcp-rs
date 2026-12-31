@@ -65,6 +65,7 @@ impl Drop for Library {
 
 pub(super) mod observer;
 mod writer;
+pub(crate) use writer::SingleEdit;
 
 struct Database {
     handle: *mut c_void,
@@ -202,7 +203,11 @@ fn descriptors(scope: &Scope) -> Check<BTreeMap<String, Value>> {
 }
 
 fn lock(scope: &Scope) -> Check<(File, PathBuf, String)> {
-    let path = scope.dir.join("coordination/state.db");
+    lock_at(&scope.dir)
+}
+
+fn lock_at(root: &Path) -> Check<(File, PathBuf, String)> {
+    let path = root.join("coordination/state.db");
     local(&path)?;
     let held = OpenOptions::new()
         .read(true)

@@ -1,4 +1,4 @@
-//! Small, sealed two-user file repositories. Both files stay exclusive through verification.
+//! Small, sealed two-user repositories. Action paths require both files exclusive.
 use super::*;
 use crate::{profile::uuid, repository::Target};
 type Id = [u8; 16];
@@ -102,6 +102,16 @@ fn pk<R: Read + Seek>(s: &mut Source<R>, page: usize) -> Check<Entries<16>> {
     entries(&leaf)
 }
 
+fn check_binding(rows: &Entries<17>, bound: Id, user: usize) -> Check<()> {
+    let mut key = [1u8; 17];
+    key[1..].copy_from_slice(&bound);
+    let mut matches = rows.iter().filter(|(k, _)| *k == key);
+    need(
+        matches.next().is_some_and(|(_, row)| *row == user) && matches.next().is_none(),
+        "REPOSITORY_BINDING_INDEX",
+    )
+}
+
 fn principal<R: Read + Seek>(
     s: &mut Source<R>,
     depot: Id,
@@ -109,6 +119,8 @@ fn principal<R: Read + Seek>(
     bound: Id,
     pin: &str,
     login: Option<&str>,
+    unbound_peer: Option<&str>,
+    require_binding_index: bool,
 ) -> Check<(Id, Id)> {
     let [page, ..] = table(
         s,
@@ -165,14 +177,21 @@ fn principal<R: Read + Seek>(
         let at = num * 626;
         // Never read password fields or connection strings. Writes also
         // verify the bound user's login, separately from the USERID pin.
+        // Only the read-only editor observer may expect a specific unused
+        // second account. Ordinary inspections and writes require both links.
+        let unused = unbound_peer.is_some_and(|peer| hash(id) == peer);
         need(
             *id != [0; 16]
                 && data.read(s, at, 1)? == [0]
                 && data.read(s, at + 1, 16)? == *id
-                && data.read(s, at + 595, 2)? == [0, 1],
+                && data.read(s, at + 595, 2)? == [0, u8::from(!unused)],
             "REPOSITORY_USER",
         )?;
         let link = data.read(s, at + 597, 16)?;
+        if unused {
+            need(link == [0; 16], "REPOSITORY_PEER")?;
+            continue;
+        }
         need(link != [0; 16], "REPOSITORY_UNBOUND")?;
         if link == bound {
             need(selected.replace(i).is_none(), "REPOSITORY_AMBIGUOUS")?;
@@ -180,6 +199,11 @@ fn principal<R: Read + Seek>(
     }
     let i = selected.ok_or("REPOSITORY_UNBOUND")?;
     need(hash(&actors[i].0) == pin, "REPOSITORY_ACTOR")?;
+    if require_binding_index {
+        let ix = View::new(s, index)?;
+        let leaf = history::leaf(s, &ix, 3, 17)?;
+        check_binding(&entries::<17>(&leaf)?, bound, actors[i].1)?;
+    }
     if let Some(expected) = login {
         let at = actors[i].1 * 626 + 17;
         let len = word(&data.read(s, at, 2)?, 0, 2)?;
@@ -232,9 +256,23 @@ pub(crate) fn inspect<R: Read + Seek>(
     let mut client = Source::new(db)?;
     let mut s = Source::new(repo)?;
     let (depot, bound) = linked(&mut client)?;
-    let actors = principal(&mut s, depot, key(root)?, bound, actor, login)?;
+    let actors = principal(&mut s, depot, key(root)?, bound, actor, login, None, false)?;
+    let row = selected_record(&mut s, target)?;
+    let state = decode(&row, target, actors)?;
+    let db_read = client.verify()?;
+    let repo_read = s.verify()?;
+    let mut result = json!({"objectUuid":target.object_uuid,"classUuid":target.class_uuid,"version":target.version,"capture":state,"actorVerified":true,"writeAuthorized":false,"automaticRetry":false,"resultKnown":true,"resourcesReleased":true,"databaseRead":db_read,"repositoryRead":repo_read});
+    // Include the complete revision record (including revision time) in the
+    // guarded action evidence. Do not expose user IDs or timestamps.
+    if login.is_some() {
+        result["recordSha256"] = hash(&row).into();
+    }
+    Ok(result)
+}
+
+fn selected_record<R: Read + Seek>(s: &mut Source<R>, target: &Target) -> Check<Vec<u8>> {
     let [rows, _, index] = table(
-        &mut s,
+        s,
         "OBJECTS",
         json!([
             "Fields",
@@ -251,27 +289,111 @@ pub(crate) fn inspect<R: Read + Seek>(
             ["CLASSID", 0, ["CLASSID", 16]]
         ]),
     )?;
-    let data = View::new(&mut s, rows)?;
+    let data = View::new(s, rows)?;
     need(data.len % 66 == 0, "REPOSITORY_LENGTH")?;
-    let items = pk(&mut s, index)?;
+    let items = pk(s, index)?;
     let i = items
         .binary_search_by_key(&key(&target.object_uuid)?, |x| x.0)
         .map_err(|_| "REPOSITORY_MISSING")?;
-    let row = data.read(&mut s, items[i].1 * 66, 66)?;
-    let state = decode(&row, target, actors)?;
-    let db_read = client.verify()?;
-    let repo_read = s.verify()?;
-    let mut result = json!({"objectUuid":target.object_uuid,"classUuid":target.class_uuid,"version":target.version,"capture":state,"actorVerified":true,"writeAuthorized":false,"automaticRetry":false,"resultKnown":true,"resourcesReleased":true,"databaseRead":db_read,"repositoryRead":repo_read});
-    // Include the complete revision record (including revision time) in the
-    // guarded action evidence. Do not expose user IDs or timestamps.
-    if login.is_some() {
-        result["recordSha256"] = hash(&row).into();
+    data.read(s, items[i].1 * 66, 66)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Binding {
+    depot_uuid: String,
+    root_uuid: String,
+    binding_uuid: String,
+    actor_sha256: String,
+    peer_sha256: String,
+    peer_bound: bool,
+    login: String,
+}
+
+fn stamped(row: &[u8], state: &str) -> Check<()> {
+    let stamp = &row[59..66];
+    need(
+        if state == "free" {
+            stamp == [0; 7]
+        } else {
+            stamp.iter().all(|b| b >> 4 <= 9 && b & 15 <= 9)
+                && stamp[..2] != [0; 2]
+                && (1..=0x12).contains(&stamp[2])
+                && (1..=0x31).contains(&stamp[3])
+                && stamp[4] <= 0x23 && stamp[5] <= 0x59 && stamp[6] <= 0x59
+        },
+        "REPOSITORY_STAMP",
+    )
+}
+
+impl Binding {
+    // Called with an exclusive database handle only before launch or after exit.
+    pub(crate) fn confirm_client<R: Read + Seek>(&self, db: &mut R) -> Check<Value> {
+        let mut client = Source::new(db)?;
+        need(
+            linked(&mut client)? == (key(&self.depot_uuid)?, key(&self.binding_uuid)?),
+            "EDITOR_REPOSITORY_BINDING",
+        )?;
+        client.verify()
     }
-    Ok(result)
+
+    pub(crate) fn observe<R: Read + Seek>(&self, repo: &mut R, target: &Target) -> Check<Value> {
+        let depot = key(&self.depot_uuid)?;
+        let root = key(&self.root_uuid)?;
+        let bound = key(&self.binding_uuid)?;
+        need(
+            depot != bound && root != depot && root != bound
+                && self.actor_sha256 != self.peer_sha256 && !self.login.is_empty()
+                && key(&target.object_uuid)? != root,
+            "EDITOR_REPOSITORY_SCOPE",
+        )?;
+        let mut s = Source::new(repo)?;
+        let actors = principal(
+            &mut s, depot, root, bound, &self.actor_sha256, Some(&self.login),
+            (!self.peer_bound).then_some(self.peer_sha256.as_str()),
+            true,
+        )?;
+        need(hash(&actors.1) == self.peer_sha256, "REPOSITORY_PEER")?;
+        let row = selected_record(&mut s, target)?;
+        let state = decode(&row, target, actors)?;
+        need(state != "foreign" || self.peer_bound, "REPOSITORY_PEER")?;
+        stamped(&row, state)?;
+        let receipt = s.verify()?;
+        Ok(json!({
+            "capture":state,"objectUuid":target.object_uuid,"classUuid":target.class_uuid,
+            "version":target.version,"recordSha256":hash(&row),"repositoryRead":receipt,
+            "writeAuthorized":false,"automaticRetry":false
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn binding_index_must_name_the_same_single_row_as_the_primary_key() {
+        let mut key = [2; 17];
+        key[0] = 1;
+        super::check_binding(&vec![(key, 1)], [2; 16], 1).unwrap();
+        for rows in [vec![], vec![(key, 2)], vec![(key, 1), (key, 2)]] {
+            assert!(super::check_binding(&rows, [2; 16], 1).is_err());
+        }
+        key[0] = 0;
+        assert!(super::check_binding(&vec![(key, 1)], [2; 16], 1).is_err());
+    }
+    #[test]
+    fn observation_requires_consistent_revision_time() {
+        let mut row = [0; 66];
+        assert!(super::stamped(&row, "free").is_ok());
+        assert!(super::stamped(&row, "owned").is_err());
+        row[59..].copy_from_slice(&[0x20, 0x26, 0x12, 0x31, 0x23, 0x59, 0x59]);
+        assert!(super::stamped(&row, "owned").is_ok());
+        assert!(super::stamped(&row, "free").is_err());
+        for (i, v) in [(0, 0xab), (2, 0), (3, 0x32), (4, 0x24), (5, 0x60), (6, 0x5c)] {
+            let mut bad = row;
+            bad[i + 59] = v;
+            assert!(super::stamped(&bad, "foreign").is_err());
+        }
+    }
     use super::*;
     const A: &str = "12345678-9abc-def0-1122-334455667788";
     const B: &str = "87654321-1234-5678-9876-123456789abc";

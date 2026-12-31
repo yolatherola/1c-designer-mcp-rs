@@ -50,6 +50,16 @@ pub struct Page<'a> {
     pub lines: Vec<&'a str>,
     pub line_start_utf16: Vec<usize>,
 }
+/// Zero-based line and column. The type parameter names the column unit.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Position<C> {
+    pub line: usize,
+    pub column: C,
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct ScalarColumn(pub usize);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Utf16Column(pub usize);
 /// Only a proposed change. The caller must reserve the request and verify the
 /// native acknowledgement and a fresh read before reporting any successful edit.
 pub struct Proposal {
@@ -58,6 +68,14 @@ pub struct Proposal {
     pub candidate_sha256: String,
 }
 impl Capture {
+    /// Borrow the exact authenticated bytes only while this snapshot is fresh.
+    /// Line pages cannot be joined to recover CR/LF boundaries or a BOM.
+    pub fn snapshot_text(&self) -> Result<&str, Refusal> {
+        self.fresh()
+            .then_some(self.text.as_str())
+            .ok_or(Refusal::Expired)
+    }
+
     pub fn fresh(&self) -> bool {
         self.created.elapsed() < Duration::from_secs(60)
     }
@@ -86,6 +104,71 @@ impl Capture {
     pub fn writable(&self) -> bool {
         self.flags & 32 != 0 && self.flags & 16 == 0
     }
+
+    /// Convert up to 256 half-open diagnostic ranges from Unicode scalars
+    /// to UTF-16 columns on the same captured text. Callers must establish
+    /// the provider's units first. Already-UTF-16 input needs no conversion.
+    pub fn scalar_ranges_to_utf16(
+        &self,
+        expected: &str,
+        version: u32,
+        ranges: &[std::ops::Range<Position<ScalarColumn>>],
+    ) -> Result<Vec<std::ops::Range<Position<Utf16Column>>>, Refusal> {
+        let text = self.snapshot_text()?;
+        if expected != self.digest || version != self.version {
+            return Err(Refusal::SourceChanged);
+        }
+        if ranges.len() > 256 {
+            return Err(Refusal::Bound);
+        }
+        let mut points = Vec::with_capacity(ranges.len() * 2);
+        for (i, range) in ranges.iter().enumerate() {
+            if range.start > range.end {
+                return Err(Refusal::Range);
+            }
+            points.push((range.start, 2 * i));
+            points.push((range.end, 2 * i + 1));
+        }
+        // Walk the source once even for overlapping or unordered diagnostics.
+        points.sort_unstable();
+        let mut result = vec![
+            Position {
+                line: 0,
+                column: Utf16Column(0)
+            };
+            points.len()
+        ];
+        let mut chars = text.chars().peekable();
+        let (mut line, mut column, mut units) = (0, 0, 0);
+        for (point, index) in points {
+            while line < point.line || column < point.column.0 {
+                match chars.next().ok_or(Refusal::Range)? {
+                    sep @ ('\r' | '\n') => {
+                        if line == point.line {
+                            return Err(Refusal::Range);
+                        }
+                        if sep == '\r' && chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        line += 1;
+                        column = 0;
+                        units = 0;
+                    }
+                    ch => {
+                        column += 1;
+                        units += ch.len_utf16();
+                    }
+                }
+            }
+            result[index] = Position {
+                line,
+                column: Utf16Column(units),
+            };
+        }
+        self.snapshot_text()?;
+        Ok(result.chunks_exact(2).map(|p| p[0]..p[1]).collect())
+    }
+
     pub fn page(
         &self,
         offset: usize,
@@ -248,6 +331,88 @@ mod tests {
         assert_eq!(c.page(0, 121, None), Err(Refusal::Bound));
         let large = capture(&"я".repeat(12288), 32);
         assert_eq!(large.page(0, 1, None), Err(Refusal::LineBound));
+    }
+    #[test]
+    fn diagnostic_ranges_preserve_order_line_breaks_and_end_of_file() {
+        let c = capture("\u{feff}Х🧪\r\n🍀🍀e\u{301}\r\n\nZ\r", 0);
+        let p = |line, n| Position {
+            line,
+            column: ScalarColumn(n),
+        };
+        let q = |line, n| Position {
+            line,
+            column: Utf16Column(n),
+        };
+        let spans = [
+            p(1, 2)..p(1, 4),
+            p(0, 2)..p(1, 1),
+            p(1, 2)..p(1, 2),
+            p(0, 3)..p(0, 3),
+            p(2, 0)..p(4, 0),
+            p(0, 2)..p(1, 1),
+        ];
+        assert_eq!(
+            c.scalar_ranges_to_utf16(&c.digest, 1, &spans).unwrap(),
+            [
+                q(1, 4)..q(1, 6),
+                q(0, 2)..q(1, 2),
+                q(1, 4)..q(1, 4),
+                q(0, 4)..q(0, 4),
+                q(2, 0)..q(4, 0),
+                q(0, 2)..q(1, 2),
+            ]
+        );
+        let empty = capture("", 0);
+        assert_eq!(
+            empty
+                .scalar_ranges_to_utf16(&empty.digest, 1, &[p(0, 0)..p(0, 0)])
+                .unwrap(),
+            [q(0, 0)..q(0, 0)]
+        );
+    }
+    #[test]
+    fn refuses_bad_diagnostic_batch_even_after_a_valid_range() {
+        let mut c = capture("🧪\r\nXY", 32);
+        let p = |line, n| Position {
+            line,
+            column: ScalarColumn(n),
+        };
+        let good = p(0, 0)..p(0, 1);
+        for bad in [
+            p(0, 1)..p(0, 2),
+            p(1, 1)..p(0, 1),
+            p(1, 1)..p(1, 0),
+            p(2, 0)..p(2, 0),
+            p(0, 0)..p(1, usize::MAX),
+        ] {
+            assert_eq!(
+                c.scalar_ranges_to_utf16(&c.digest, 1, &[good.clone(), bad]),
+                Err(Refusal::Range)
+            );
+        }
+        assert_eq!(
+            c.scalar_ranges_to_utf16(&c.digest, 2, &[]),
+            Err(Refusal::SourceChanged)
+        );
+        assert_eq!(
+            c.scalar_ranges_to_utf16("other", 1, &[]),
+            Err(Refusal::SourceChanged)
+        );
+        assert_eq!(
+            c.scalar_ranges_to_utf16(&c.digest, 1, &vec![good.clone(); 256])
+                .unwrap()
+                .len(),
+            256
+        );
+        assert_eq!(
+            c.scalar_ranges_to_utf16(&c.digest, 1, &vec![good; 257]),
+            Err(Refusal::Bound)
+        );
+        c.created -= Duration::from_secs(61);
+        assert_eq!(
+            c.scalar_ranges_to_utf16(&c.digest, 1, &[]),
+            Err(Refusal::Expired)
+        );
     }
     #[test]
     fn rejects_split_crlf_and_surrogate() {

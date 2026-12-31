@@ -19,7 +19,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, GetHandleInformation, HANDLE,
-        HANDLE_FLAG_INHERIT,
+        HANDLE_FLAG_INHERIT, SetHandleInformation,
     },
     Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
     System::{
@@ -35,14 +35,24 @@ const MAX: u64 = 1024 * 1024;
 fn parse(raw: &[u8]) -> Check<Value> {
     serde_json::from_slice(raw).map_err(|_| "OWNER_JSON")
 }
-fn pipe(arg: &OsString) -> Check<File> {
+pub(crate) fn pipe(arg: &OsString) -> Check<File> {
+    duplicate_pipe(arg, false)
+}
+
+// Confine the original handle as well as the private duplicate to this
+// process before a change session can start an optional syntax worker.
+pub(crate) fn private_pipe(arg: &OsString) -> Check<File> {
+    duplicate_pipe(arg, true)
+}
+
+fn duplicate_pipe(arg: &OsString, private: bool) -> Check<File> {
     let h = arg
         .to_str()
         .and_then(|v| v.parse::<usize>().ok())
         .ok_or("PIPE")? as HANDLE;
     let mut flags = 0;
     let mut duplicate = std::ptr::null_mut();
-    // SAFETY: query only valid inherited pipe handles. Ownership of the original
+    // SAFETY: operate only on valid inherited pipes. Ownership of the original
     // remains with the launcher. Only the private duplicate becomes a Rust File.
     unsafe {
         need(
@@ -55,6 +65,11 @@ fn pipe(arg: &OsString) -> Check<File> {
                     .all(|&id| GetStdHandle(id) != h),
             "OWNER_PIPE",
         )?;
+        if private {
+            need(SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) != 0, "OWNER_INHERIT")?;
+            need(GetHandleInformation(h, &mut flags) != 0 && flags & HANDLE_FLAG_INHERIT == 0,
+                 "OWNER_INHERIT")?;
+        }
         let current = GetCurrentProcess();
         need(
             DuplicateHandle(
@@ -281,6 +296,7 @@ pub(crate) fn validate_targets(
 
 mod driver;
 mod wire;
+pub(crate) use wire::{read_edit_frame, verify_edit_frame};
 // Keep the full source separate from metadata returned to the MCP client.
 type Reply = (Value, Option<String>);
 enum Job {
@@ -425,6 +441,16 @@ impl Channel {
     pub fn managed(&self) -> bool {
         self.managed.is_some()
     }
+    pub(crate) fn live_identity(&self, cfg: &Settings) -> Check<(String, String)> {
+        need(
+            self.managed() && self.nonce.is_some(),
+            "LIVE_BINARY_OWNER_REQUIRED",
+        )?;
+        self.verify(cfg)?;
+        let (root, grants) = crate::session::sources::live_identity(&cfg.root, &cfg.seal)?;
+        need(grants == json!(cfg.targets), "LIVE_GRANTS")?;
+        Ok((root, self.pin.clone()))
+    }
     pub fn create_journal(&self, cfg: &Settings) -> Check<crate::journal::Journal> {
         self.verify(cfg)?;
         crate::journal::Journal::create(&cfg.root, &self.pin)
@@ -542,6 +568,9 @@ impl Channel {
     }
     pub(crate) fn compiler(&self) -> Option<&crate::session::Active> {
         self.managed.as_ref().filter(|a| a.compiler_uid().is_some())
+    }
+    pub(crate) fn live_terminal(&self) -> Option<&crate::session::Active> {
+        self.managed.as_ref().filter(|a| a.terminal_supported())
     }
     fn control_target(&self) -> Option<&str> {
         self.managed.as_ref()?.control_target()

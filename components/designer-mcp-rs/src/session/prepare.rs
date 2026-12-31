@@ -3,6 +3,7 @@
 use super::sources::Seed;
 pub(crate) mod change;
 pub(crate) mod metadata;
+mod saved;
 use super::*;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
@@ -577,11 +578,22 @@ impl Reader {
             change,
         })
     }
+    pub(crate) fn saved_identity(&self) -> Check<(String, Value)> {
+        need(self.modules, "SAVED_SCOPE")?;
+        self.fixture.report(&self.pin)?;
+        self.fixture.seed.saved_identity()
+    }
     pub(crate) fn read(&self, id: &str) -> Check<Value> {
+        self.module_source(id, None)
+    }
+    pub(crate) fn module_source(&self, id: &str, main: Option<bool>) -> Check<Value> {
+        if let Some(domain) = main {
+            return self.saved_page(id, domain);
+        }
         if self.modules {
             need(self.fixture.seed.grants.get(id).is_some(), "APPLIED_SCOPE")?;
             let db = self.fixture.validate(&self.pin)?;
-            let body = self.fixture.seed.applied(db, id)?;
+            let body = self.fixture.seed.module_source(db, id, main)?;
             need(self.fixture.validate(&self.pin)? == db, "PREPARE_DRIFT")?;
             let file = database(&self.fixture.seed.dir.join("database/1Cv8.1CD"), db, true)?;
             return crate::profile::with_held(file, |_| Ok(body));

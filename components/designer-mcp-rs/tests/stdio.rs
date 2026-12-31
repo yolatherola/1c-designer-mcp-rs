@@ -178,7 +178,59 @@ fn prepared_module_selection() {
         assert_eq!(body["trace"]["fullConfigurationPass"], false);
         assert!(variants.insert((body["objectType"].to_string(), body["formType"].to_string())));
     }
-    c.finish()
+    c.finish();
+    for domain in ["database_saved", "main_saved"] {
+        let mut saved = Client::start(
+            command()
+                .args(["--saved-modules", domain, "--prepared-modules"])
+                .arg(&path)
+                .args(["--sha256", &seal, "--prepared", &ready]),
+        );
+        let list = saved.rpc("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 9);
+        assert!(
+            tools.iter().all(|t| t["name"] == "designer_status"
+                || t["name"].as_str().unwrap().starts_with("saved_"))
+        );
+        assert_eq!(
+            saved.call("saved_health", json!({}), false)["status"],
+            "DISCONNECTED"
+        );
+        let open = saved.call("saved_open_saved_session", json!({}), false);
+        let b = json!({"source_domain":domain,"binding_token":open["binding_token"],"generation":open["binding"]["generation"]});
+        let mut a = b.clone();
+        a["object_uuid"] = install["syntax"].clone();
+        a["property_uuid"] = json!("d5963243-262e-4398-b4d7-fb16d06484f6");
+        let obs = saved.call("saved_observe_module", a.clone(), false);
+        assert_eq!(obs["status"], "APPLIED");
+        let mut full = String::new();
+        loop {
+            let v = saved.call("saved_read_module_slice", a.clone(), false);
+            assert_eq!(v["source_sha256"], obs["source_sha256"]);
+            full.push_str(v["text"].as_str().unwrap());
+            if v["next_offset"].is_null() {
+                break;
+            }
+            a["offset"] = v["next_offset"].clone();
+            assert_eq!(a["offset"], full.chars().count());
+            a["expected_sha256"] = v["source_sha256"].clone();
+        }
+        assert_eq!(hash(full.as_bytes()), obs["source_sha256"]);
+        assert_eq!(
+            hash(
+                full.trim_start_matches('\u{feff}')
+                    .replace("\r\n", "\n")
+                    .as_bytes()
+            ),
+            install["saved"]
+        );
+        assert_eq!(
+            saved.call("saved_close_saved_session", b, false)["binding_retired"],
+            true
+        );
+        saved.finish();
+    }
 }
 
 #[test]

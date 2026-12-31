@@ -126,6 +126,51 @@ mod tests {
             .map(str::to_string)
             .to_vec()
     }
+
+    #[test]
+    fn single_edit_survives_lost_ack_or_failed_final_check() {
+        let owner = "a".repeat(64);
+        let data = json!({"key":"b".repeat(32),
+            "target":{"uid":"e4c1369b-0bcf-4656-9448-14a08fd0cd67"}});
+        for outcome in ["lost", "drift", "wrong", "confirmed"] {
+            let root = std::env::temp_dir().join(format!("owner-{}",crate::saved::token().unwrap()));
+            fs::create_dir(&root).unwrap();
+            let claim = SingleEdit::claim(&root, &owner, &data).unwrap();
+            claim.verify().unwrap();
+            let operation = claim.operation().to_owned();
+            let row = claim.row.clone();
+            let mut proof = json!({"state":"completed","operationId":operation,
+                "result":{"operation_id":operation,"status":"applied","resultKnown":true}});
+            let db = root.join("coordination/state.db");
+            assert!(OpenOptions::new().write(true).open(&db).is_err());
+            assert!(SingleEdit::claim(&root, &owner, &data).is_err());
+            assert!(SingleEdit::review(&root, &owner, &data, &proof).is_err());
+            match outcome {
+                "lost" => drop(claim),
+                "drift" => assert_eq!(claim.complete(&proof, || Err("SOURCE_DRIFT")),
+                                      Err("SOURCE_DRIFT")),
+                "wrong" => {
+                    proof["operationId"] = json!("existingedit00000000000000000000000000000000");
+                    assert_eq!(claim.complete(&proof, || Ok(())), Err("WRITER_ACK"));
+                }
+                _ => claim.complete(&proof, || Ok(())).unwrap(),
+            }
+            if outcome == "confirmed" {
+                SingleEdit::review(&root, &owner, &data, &proof).unwrap();
+                assert!(SingleEdit::review(&root, &"c".repeat(64), &data, &proof).is_err());
+                proof["result"]["status"] = json!("different");
+                assert!(SingleEdit::review(&root, &owner, &data, &proof).is_err());
+            } else {
+                let check = Database::open(&db, 1).unwrap();
+                expect(&check, &owner, &vec![row], true).unwrap();
+                check.finish().unwrap();
+            }
+            assert!(SingleEdit::claim(&root, &owner, &data).is_err());
+            fs::remove_file(db).unwrap();
+            fs::remove_dir(root.join("coordination")).unwrap();
+            fs::remove_dir(root).unwrap();
+        }
+    }
     #[test]
     fn missing_response_keeps_both_leases_on_disk() {
         let s = Scratch::new();
@@ -220,6 +265,94 @@ fn settle(db: &Database, owner: &str, prior: &Rows, row: &[String], terminal: &s
     ))?;
     data.last_mut().ok_or("WRITER_MISSING")?[5] = terminal.to_owned();
     expect(db, owner, &data, false)
+}
+
+/// A separate, one-operation ledger for a sealed common-module session.
+/// The immutable handle blocks other writers until a verified readback.
+/// Dropping it never settles the operation or removes its durable leases.
+pub(crate) struct SingleEdit {
+    root: PathBuf,
+    owner: String,
+    row: Vec<String>,
+    held: File,
+    pin: String,
+}
+
+impl SingleEdit {
+    fn record(operation: &str, intent: &Value) -> Check<Vec<String>> {
+        let key = field(intent, "key")?;
+        let uid = field(&intent["target"], "uid")?;
+        need(hex(key, 32) && crate::profile::uuid(uid)
+            && operation.strip_prefix("existingedit").is_some_and(|id| hex(id, 32)),
+            "WRITER_BINDING")?;
+        Ok(vec!["1".into(), operation.into(), key.into(), uid.into(),
+                intent.to_string(), "<pending>".into()])
+    }
+
+    pub(crate) fn claim(root: &Path, owner: &str, intent: &Value) -> Check<Self> {
+        need(hex(owner, 64), "WRITER_OWNER")?;
+        let operation = format!("existingedit{}", crate::saved::token()?);
+        let row = Self::record(&operation, intent)?;
+        local(root)?;
+        create(&root.join("coordination"), owner)?;
+        let (held, path, pin) = lock_at(root)?;
+        let anchor = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(3)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path).map_err(|_| "LEDGER_BIND")?;
+        single_file(&anchor)?;
+        need(identity(&anchor)? == identity(&held)?, "LEDGER_DRIFT")?;
+        drop(held);
+        transaction(&path, |db| {
+            pinned(&path, &pin, 2 * M)?;
+            reserve(db, owner, &vec![], &row)
+        })?;
+        let (held, _, pin) = lock_at(root)?;
+        need(identity(&anchor)? == identity(&held)?, "LEDGER_DRIFT")?;
+        let claim = Self { root:root.into(), owner:owner.into(), row, held, pin };
+        claim.verify()?;
+        Ok(claim)
+    }
+
+    pub(crate) fn operation(&self) -> &str { &self.row[1] }
+
+    pub(crate) fn verify(&self) -> Check<()> {
+        let (held, path, pin) = lock_at(&self.root)?;
+        need(self.pin == pin && identity(&held)? == identity(&self.held)?, "LEDGER_DRIFT")?;
+        let db = Database::open(&path, 1)?;
+        expect(&db, &self.owner, &vec![self.row.clone()], true)?;
+        db.finish()
+    }
+
+    pub(crate) fn complete(self, proof: &Value, check: impl FnOnce() -> Check<()>) -> Check<()> {
+        self.verify()?;
+        need(proof["operationId"] == self.operation() && proof["state"] == "completed"
+            && proof["result"]["operation_id"] == self.operation()
+            && proof["result"]["status"] == "applied" && proof["result"]["resultKnown"] == true,
+            "WRITER_ACK")?;
+        let path = self.root.join("coordination/state.db");
+        let anchor = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(3)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path).map_err(|_| "LEDGER_BIND")?;
+        single_file(&anchor)?;
+        need(identity(&anchor)? == identity(&self.held)?, "LEDGER_DRIFT")?;
+        drop(self.held);
+        let result = proof["result"].to_string();
+        transaction(&path, |db| {
+            pinned(&path, &self.pin, 2 * M)?;
+            check()?;
+            settle(db, &self.owner, &vec![], &self.row, &result)
+        })?;
+        let (held, path, _) = lock_at(&self.root)?;
+        need(identity(&anchor)? == identity(&held)?, "LEDGER_DRIFT")?;
+        let mut row = self.row;
+        row[5] = result;
+        need(rows(&path, &self.owner, 1)? == vec![row], "WRITER_RESULT")
+    }
+
+    pub(crate) fn review(root: &Path, owner: &str, intent: &Value, proof: &Value) -> Check<()> {
+        let mut row = Self::record(field(proof,"operationId")?, intent)?;
+        row[5] = proof["result"].to_string();
+        let (_held, path, _) = lock_at(root)?;
+        need(rows(&path, owner, 1)? == vec![row], "WRITER_HISTORY")
+    }
 }
 
 impl Live {

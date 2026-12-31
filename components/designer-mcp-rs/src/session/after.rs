@@ -338,6 +338,10 @@ fn execute(scope: &Scope, args: &[String], report: &Value) -> Check<()> {
 }
 
 pub(crate) fn run(args: &[OsString]) -> Check<Value> {
+    run_checked(args, None)
+}
+
+fn run_checked(args: &[OsString], held: Option<&File>) -> Check<Value> {
     let (args, receipt) = match args {
         [flag, .., tag, digest] if flag == "--answer-owned-prompt" && tag == "--receipt" => {
             let pin = digest
@@ -352,6 +356,7 @@ pub(crate) fn run(args: &[OsString]) -> Check<Value> {
         return Err("EXIT_ARGS");
     };
     let write = flag == "--verify-owned-exit";
+    need(held.is_none() || flag == "--review-owned-exit", "EXIT_ARGS")?;
     need(
         (write
             || flag == "--review-owned-exit"
@@ -372,7 +377,7 @@ pub(crate) fn run(args: &[OsString]) -> Check<Value> {
     if flag == "--close-owned-editor" || receipt.is_some() {
         return super::close::run(&scope, &session, &head, receipt);
     }
-    scope.sources(true)?;
+    scope.checked_sources(true, held)?;
     let report = history(&scope, &session, &head)?;
     let args = selection(&scope)?;
     if write {
@@ -393,7 +398,7 @@ pub(crate) fn run(args: &[OsString]) -> Check<Value> {
         "EXIT_CHECK",
     )?;
     gone(&read(&dir.join("after.json"))?)?;
-    scope.sources(true)?;
+    scope.checked_sources(true, held)?;
     need(history(&scope, &session, &head)? == report, "EXIT_DRIFT")?;
     exact_files(&dir.join("after"), &scope.files)?;
     let result = json!({"unchanged":scope.files.len(),"denied":[]});
@@ -414,21 +419,36 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn open(args: &[OsString]) -> Check<Self> {
-        let [flag, path, _, pin, _, _, _, _] = args else {
+        let [flag, path, tag, pin, profile, session, tail, head] = args else {
             return Err("EXIT_ARGS");
         };
-        need(flag == "--verified-modules", "EXIT_ARGS")?;
+        need(
+            flag == "--verified-modules"
+                && tag == "--sha256"
+                && profile == "--session"
+                && tail == "--head",
+            "EXIT_ARGS",
+        )?;
+        need(
+            [pin, session, head]
+                .iter()
+                .all(|v| v.to_str().is_some_and(|s| hex(s, 64))),
+            "EXIT_DIGEST",
+        )?;
         let mut review = args.to_vec();
         review[0] = "--review-owned-exit".into();
-        let evidence = run(&review)?;
         let scope = Scope::sealed(Path::new(path), pin.to_str().ok_or("EXIT_DIGEST")?)?;
-        need(
-            scope.rust_handoff
-                && evidence["status"] == "verified_saved_files"
-                && evidence["launched"] == false,
-            "EXIT_MODULE_SCOPE",
-        )?;
-        sources::check(&scope)?;
+        let evidence = crate::profile::review::scoped(&scope.config.root, || {
+            let evidence = run(&review)?;
+            need(
+                scope.rust_handoff
+                    && evidence["status"] == "verified_saved_files"
+                    && evidence["launched"] == false,
+                "EXIT_MODULE_SCOPE",
+            )?;
+            sources::check(&scope)?;
+            Ok(evidence)
+        })?;
         Ok(Self {
             args: review,
             evidence,
@@ -436,20 +456,36 @@ impl Reader {
         })
     }
 
+    pub(crate) fn saved_identity(&self) -> Check<(String, Value)> {
+        let c = &self.scope.config;
+        crate::profile::review::scoped(&c.root, || {
+            need(run(&self.args)? == self.evidence, "EXIT_DRIFT")?;
+            sources::check(&self.scope)?;
+            sources::seed(&c.root, &c.seal)?.saved_identity()
+        })
+    }
     pub(crate) fn read(&self, id: &str) -> Check<Value> {
+        self.module_source(id, None)
+    }
+    pub(crate) fn module_source(&self, id: &str, main: Option<bool>) -> Check<Value> {
         let scope = &self.scope;
         let c = &scope.config;
         need(c.targets.contains_key(id), "APPLIED_SCOPE")?;
-        need(run(&self.args)? == self.evidence, "EXIT_DRIFT")?;
-        let seed = sources::seed(&c.root, &c.seal)?;
-        seed.baseline(&scope.files)?;
-        need(
-            seed.grants == json!(c.targets) && seed.dir == scope.dir,
-            "SOURCE_GRANTS",
-        )?;
-        let body = seed.applied(scope.identity, id)?;
-        need(run(&self.args)? == self.evidence, "EXIT_DRIFT")?;
-        Ok(body)
+        crate::profile::review::scoped(&c.root, || {
+            need(run(&self.args)? == self.evidence, "EXIT_DRIFT")?;
+            let seed = sources::seed(&c.root, &c.seal)?;
+            seed.baseline(&scope.files)?;
+            need(
+                seed.grants == json!(c.targets) && seed.dir == scope.dir,
+                "SOURCE_GRANTS",
+            )?;
+            seed.module_with_check(scope.identity, id, main, |file| {
+                need(
+                    run_checked(&self.args, Some(file))? == self.evidence,
+                    "EXIT_DRIFT",
+                )
+            })
+        })
     }
 }
 
@@ -502,6 +538,12 @@ mod tests {
         let mut extra = args.to_vec();
         extra.push("/S".into());
         assert_eq!(run(&extra), Err("EXIT_ARGS"));
+        let mut reader = args;
+        reader[0] = "--verified-modules".into();
+        assert!(matches!(Reader::open(&reader), Err("EXIT_DIGEST")));
+        reader[7] = "b".repeat(64).into();
+        reader[4] = "--receipt".into();
+        assert!(matches!(Reader::open(&reader), Err("EXIT_ARGS")));
     }
     #[test]
     fn prompt_requires_separate_receipt_and_cannot_extend_other_modes() {

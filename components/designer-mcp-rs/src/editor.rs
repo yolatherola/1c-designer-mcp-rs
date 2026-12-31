@@ -1,6 +1,7 @@
 //! Live module operations for an explicitly bound artificial editor.
 //! The durable owner is the only writer. The server independently checks text,
 //! native receipts, exact permissions and that no Save or DB update occurred.
+pub(crate) mod live;
 use crate::{
     journal::{Intent, Journal},
     owner::{Channel, Settings},
@@ -113,6 +114,7 @@ struct PendingEdit {
 #[derive(Default)]
 struct State {
     held: bool,
+    open_commands: u64,
     compiled: bool,
     dirty: bool,
     sequence: u64,
@@ -348,6 +350,7 @@ fn verify_edit(cfg: &Settings, edit: &PendingEdit, body: &Value, native: &Value)
 }
 
 pub struct Editor {
+    live: Option<live::Bank>,
     log: Journal,
     cfg: Settings,
     owner: Channel,
@@ -355,9 +358,19 @@ pub struct Editor {
 }
 impl Editor {
     pub fn open(args: &[OsString]) -> Check<Self> {
+        let (mut live, args) = if args.first().is_some_and(|s| s == "--live-modules") {
+            let (bank, rest) = live::Bank::open(&args[1..])?;
+            (Some(bank), rest)
+        } else {
+            (None, args)
+        };
         let (owner, cfg) = Channel::open(args)?;
+        if let Some(bank) = &mut live {
+            bank.direct_terminal = owner.live_terminal().is_some();
+        }
         let log = owner.create_journal(&cfg)?;
         Ok(Self {
+            live,
             log,
             cfg,
             owner,
@@ -493,6 +506,9 @@ impl Editor {
         Ok(result)
     }
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value, Value> {
+        if live::TOOLS.contains(&name) {
+            return self.live_call(name, args);
+        }
         if self.state.held {
             return Err(self.state.hold());
         }
@@ -500,6 +516,11 @@ impl Editor {
         // or contradictory acknowledgement latches this editor until diagnosis.
         let mut dispatched = false;
         let result = self.route(name, args, &mut dispatched);
+        if (result.is_ok() && name == DETACH) || (result.is_err() && dispatched) {
+            if let Some(bank) = &mut self.live {
+                bank.retire();
+            }
+        }
         match result {
             Ok(mut body) => {
                 if body["session_may_have_unsaved_changes"] != self.state.dirty {
@@ -557,6 +578,7 @@ impl Editor {
                         self.owner.open_common(&self.cfg, self.state.sequence + 1)?;
                         let open = self.next(4)?;
                         if open["code"] == 0 {
+                            self.state.open_commands = self.state.sequence;
                             self.state.session = Some(sid.into());
                             return Ok(response);
                         }

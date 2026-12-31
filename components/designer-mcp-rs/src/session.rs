@@ -12,6 +12,9 @@ pub(crate) mod prepare;
 pub(crate) mod qualify;
 mod roundtrip;
 pub(crate) mod sources;
+pub(crate) fn server_birth() -> crate::resource::Check<String> {
+    dispatch::supervisor::birth()
+}
 use crate::{
     owner::{Process, Settings, Target, component, no_file, validate_targets},
     profile::{PLATFORM, bounded, hex, local, pinned, single_file},
@@ -19,6 +22,7 @@ use crate::{
 };
 use designer_mcp::sha256;
 pub(crate) use ledger::observer::observe_edit;
+pub(crate) use ledger::SingleEdit;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -576,6 +580,9 @@ impl Scope {
         self.sources(exclusive)
     }
     fn sources(&self, exclusive: bool) -> Check<()> {
+        self.checked_sources(exclusive, None)
+    }
+    fn checked_sources(&self, exclusive: bool, held: Option<&File>) -> Check<()> {
         let c = &self.config;
         pinned(&self.path, &self.pin, M)?;
         pinned(&c.root.join("install.json"), &c.seal, M)?;
@@ -622,11 +629,22 @@ impl Scope {
             exact_names(&self.dir.join("seed"), &pins)?;
         }
         exact_files(&self.dir.join("baseline"), &self.files)?;
-        drop(database(
-            &self.dir.join("database/1Cv8.1CD"),
-            self.identity,
-            exclusive,
-        )?);
+        let path = self.dir.join("database/1Cv8.1CD");
+        if let Some(file) = held {
+            // Only the verified reader can supply its still-exclusive FileDB.
+            local(&path)?;
+            single_file(file)?;
+            need(
+                exclusive && database_id(file)? == self.identity,
+                "SESSION_DATABASE_CHANGED",
+            )?;
+            need(
+                file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0),
+                "SESSION_DATABASE",
+            )?;
+        } else {
+            drop(database(&path, self.identity, exclusive)?);
+        }
         Ok(())
     }
     fn fresh(&self) -> Check<()> {
@@ -723,6 +741,10 @@ pub fn check(args: &[OsString]) -> Check<Value> {
 
 pub(crate) fn persist(path: &Path, data: Value) -> Check<String> {
     let bytes = serde_json::to_vec(&data).map_err(|_| "SESSION_ENCODE")?;
+    persist_bytes(path, &bytes)
+}
+
+pub(crate) fn persist_bytes(path: &Path, bytes: &[u8]) -> Check<String> {
     need(bytes.len() <= M as usize, "SESSION_SIZE")?;
     local(path.parent().ok_or("SESSION_PARENT")?)?;
     let mut out = OpenOptions::new()
@@ -733,11 +755,11 @@ pub(crate) fn persist(path: &Path, data: Value) -> Check<String> {
         .open(path)
         .map_err(|_| "SESSION_USED")?;
     single_file(&out)?;
-    out.write_all(&bytes)
+    out.write_all(bytes)
         .and_then(|_| out.sync_all())
         .map_err(|_| "SESSION_SYNC")?;
     drop(out);
-    let digest = sha256(&bytes);
+    let digest = sha256(bytes);
     pinned(path, &digest, M)?;
     Ok(digest)
 }
@@ -930,6 +952,30 @@ pub(crate) struct Active {
     born: String,
 }
 impl Active {
+    pub(crate) fn terminal_supported(&self) -> bool {
+        self.scope.direct_stdio
+            && self.scope.supervisor.is_some()
+            && self.scope.dispatch_gate
+            && self.client.is_some()
+            && self.monitor.is_some()
+    }
+
+    pub(crate) fn check_live_disconnect(&self, n: u64, opens: u64, connection: usize) -> Check<()> {
+        need(self.terminal_supported(), "LIVE_TERMINAL_DISABLED")?;
+        self.client
+            .as_ref()
+            .ok_or("CLIENT_INACTIVE")?
+            .can_disconnect(&self.scope, n, opens, connection)
+    }
+
+    pub(crate) fn terminal_receipt(&self, n: u64, connection: usize) -> Check<String> {
+        need(self.terminal_supported(), "LIVE_TERMINAL_DISABLED")?;
+        self.client
+            .as_ref()
+            .ok_or("CLIENT_INACTIVE")?
+            .terminal_receipt(&self.scope, n, connection)
+    }
+
     pub(crate) fn control_target(&self) -> Option<&str> {
         self.scope.control_target.as_deref()
     }

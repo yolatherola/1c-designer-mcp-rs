@@ -275,9 +275,24 @@ pub(super) struct Seed {
 }
 
 impl Seed {
+    pub(super) fn saved_identity(&self) -> Check<(String, Value)> {
+        let data = read(&self.dir.join("seed"), &self.files, "Configuration.xml")?;
+        let root = descriptor(&data, "Configuration", "EditorFixture", &Value::Null, None)?;
+        Ok((root, self.grants.clone()))
+    }
     // Both prepared and verified-exit readers use the same validated allowlist.
     // The two independently derived source sets must have agreed before this call.
-    pub(super) fn applied(&self, db: [u64; 2], id: &str) -> Check<Value> {
+    pub(super) fn module_source(&self, db: [u64; 2], id: &str, main: Option<bool>) -> Check<Value> {
+        self.module_with_check(db, id, main, |_| Ok(()))
+    }
+
+    pub(super) fn module_with_check(
+        &self,
+        db: [u64; 2],
+        id: &str,
+        main: Option<bool>,
+        check: impl FnOnce(&File) -> Check<()>,
+    ) -> Check<Value> {
         let grant = self.grants.get(id).ok_or("APPLIED_SCOPE")?;
         let spec = self
             .targets
@@ -298,7 +313,10 @@ impl Seed {
         };
         let file = database(&self.dir.join("database/1Cv8.1CD"), db, true)?;
         crate::profile::with_held(file, |held| {
-            crate::storage::selected(held, id, PLATFORM, Some(target))
+            let body = crate::storage::selected_source(held, id, PLATFORM, Some(target), main)?;
+            check(held)?;
+            need(database_id(held)? == db, "SESSION_DATABASE_CHANGED")?;
+            Ok(body)
         })
     }
 
@@ -366,6 +384,10 @@ impl Seed {
         }
         need(expected.is_empty(), "SOURCE_CHILD")
     }
+}
+
+pub(crate) fn live_identity(root: &Path, seal: &str) -> Check<(String, Value)> {
+    seed(root, seal)?.saved_identity()
 }
 
 pub(super) fn seed(root: &Path, seal: &str) -> Check<Seed> {

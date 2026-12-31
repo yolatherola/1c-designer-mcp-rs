@@ -29,7 +29,7 @@ fn number(bytes: &[u8]) -> Check<u64> {
     need(n > 0, "NUMBER")?;
     Ok(n)
 }
-fn leaf<R: Read + Seek>(s: &mut Source<R>, ix: &View, slot: usize, width: usize) -> Check<Vec<u8>> {
+pub(super) fn leaf<R: Read + Seek>(s: &mut Source<R>, ix: &View, slot: usize, width: usize) -> Check<Vec<u8>> {
     let size = s.page;
     let start = word(&ix.read(s, slot * 4, 4)?, 0, 4)?;
     need(start > 0, "DESCRIPTOR")?;

@@ -1,0 +1,16 @@
+[package]
+name = "designer-bsl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# Stage a reviewed BSL Analyzer checkout beside this directory before building.
+# The separate package keeps external sources out of the server build.
+[dependencies]
+parser = { path = "../bsl-analyzer/crates/parser", version = "=0.4.11" }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+strip = "symbols"
