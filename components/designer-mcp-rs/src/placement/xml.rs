@@ -5,6 +5,8 @@ use crate::{profile::uuid, resource::utf8};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeSet;
 
+pub(super) mod content;
+
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const ROOT_FILES: [&str; 4] = [
     "Ext/CommandInterface.xml", "Ext/ManagedApplicationModule.bsl",

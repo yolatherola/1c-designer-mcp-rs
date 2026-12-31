@@ -234,6 +234,9 @@ impl Reader {
             let before = self.before.load()?;
             let saved = self.saved.load()?;
             let (parent, members) = xml::inspect(&before, &saved, &req.selectors, root)?;
+            if self.can_stage() {
+                xml::content::preflight(&saved)?;
+            }
             let plan = json!({
                 "kind":"report-placement-plan","placementOnly":true,"durable":false,
                 "repositoryObjects":[parent],"members":members,"rootPermission":root,

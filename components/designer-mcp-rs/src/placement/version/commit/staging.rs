@@ -195,6 +195,7 @@ impl Job<'_> {
             && saved["captureEvidenceSha256"]==first && saved["profileSha256"]==captured["profileSha256"]
             && saved["operationId"]!=self.grant.operation_id && captured["operationId"]!=self.grant.operation_id
             && saved["members"]==self.prepared["reportMembers"]
+            && saved["contentVerified"]==true
             && saved["originalHashes"]==json!(self.reader.before.pins)
             && saved["savedHashes"]==json!(self.reader.saved.pins)
             && saved["savedResourceHashes"]==self.prepared["proof"]["savedResourceHashes"]
@@ -247,18 +248,19 @@ impl Job<'_> {
 
     fn canonical(&mut self)->Check<Hashes> {
         let mut package=self.snapshot();
-        // 1C expands XML defaults on save. Reparse its complete selected
-        // package and seal its own bytes. BSL must stay byte-for-byte identical.
+        // Seal only after checking independently read files against the draft.
         package.inventory()?;
         for (name,pin) in &mut package.pins {
             let path=package.dir.join(name);
             self.guards.push(hold(&path)?);
             let digest=sha256(&bounded(&path,16*1024*1024)?);
-            if name.ends_with(".bsl") {need(*pin==digest,DRIFT)?;}
+            if !name.ends_with(".xml") {need(*pin==digest,DRIFT)?;}
             *pin=digest;
         }
         freeze(&package,&mut self.guards)?;
-        let (parent,members)=xml::inspect(&self.reader.before.load()?,&package.load()?,
+        let actual=package.load()?;
+        xml::content::verify(&self.reader.saved.load()?,&actual)?;
+        let (parent,members)=xml::inspect(&self.reader.before.load()?,&actual,
             &self.source.request.selectors,self.grant.allow_root)?;
         need(parent==self.source.parent && json!(members)==self.prepared["reportMembers"],DRIFT)?;
         Ok(package.pins)
@@ -302,6 +304,7 @@ impl Job<'_> {
             "version":self.b.version,"parent":self.source.parent,"members":self.prepared["reportMembers"],
             "captureEvidenceSha256":args["captureEvidenceSha256"],"capture":proof["capture"],
             "captureSha256":proof["captureSha256"],"rootPermission":self.grant.allow_root,
+            "contentVerified":save,"proposedHashes":self.reader.saved.pins,
             "originalHashes":original.pins,"savedHashes":hashes,"savedResourceHashes":proof["savedResourceHashes"],
             "journal":self.journal,"automaticRetry":false,"commitAuthorized":false});
         let digest=persist(&self.dir.join("evidence.json"),evidence)?;

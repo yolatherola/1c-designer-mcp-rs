@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Проверка сохранённого XML / Report content verification
+
+- Rust сравнивает прочитанный пакет с предложенными свойствами, формой и макетами до разрешения помещения. В чистом клоне тесты сравнения работают без 1С.
+- Staged commits require a verified content comparison. XML defaults are limited to tested shapes on the isolated 8.3.18.1208 x86 fixture. Text resources must match byte for byte.
+
 ### Захват и сохранение отчёта / Isolated report staging
 
 - На учебном стенде Rust отдельно захватывает существующего родителя и сохраняет выбранный пакет. Для помещения требуется отдельное разрешение. Тесты прерывания можно запустить без 1С.
