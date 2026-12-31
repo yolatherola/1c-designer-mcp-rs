@@ -728,6 +728,9 @@ impl Editor {
                 self.state.dirty = true;
                 *self.state.steps.entry(edit.uid.clone()).or_default() += 1;
                 self.state.captures.remove(&a.capture_id);
+                if let Some(bank) = &mut self.live {
+                    bank.mark_edited(&edit.uid);
+                }
                 self.state.readback = Some(edit.uid);
                 Ok(body)
             }

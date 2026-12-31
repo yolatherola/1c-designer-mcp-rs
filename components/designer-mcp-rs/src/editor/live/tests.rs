@@ -637,3 +637,84 @@ fn live_mode_requires_explicit_owner() {
         ));
     }
 }
+
+#[test]
+fn incoming_uses_the_current_capture_per_object_and_retires_changed_sources() {
+    let source = "00000000-0000-0000-0000-000000000001";
+    let other = "00000000-0000-0000-0000-000000000002";
+    let export = "Функция Итог() Экспорт\nВозврат 1;\nКонецФункции";
+    let print = "Процедура Печать()\n Итоги.Итог();\nКонецПроцедуры";
+    let shadow = "Процедура Итог()\n Итог();\nКонецПроцедуры";
+    let mut c = cfg("CommonModule", export);
+    for (id, body) in [(source, print), (other, shadow)] {
+        c.targets.insert(id.into(), cfg("Document", body).targets.remove(OBJ).unwrap());
+    }
+    let mut bank = Bank::default();
+    let goal = capture(&mut bank, &c, OBJ, export, 1);
+    let old = capture(&mut bank, &c, source, print, 2);
+    capture(&mut bank, &c, other, shadow, 3);
+    let args = json!({"method_name":"итог","source_domain":DOMAIN,"capture_id":goal["capture_id"],
+        "object_uuid":OBJ,"property_uuid":PROP,
+        "incoming":{"qualifier":"Итоги","expected_sha256":goal["source_sha256"],
+            "revision":goal["capture_version"]}});
+    let first = reply(&mut bank, &c, CONTEXT, args.clone());
+    assert_eq!(first["native_read_performed"], false);
+    assert_eq!(first["incoming"]["other_scanned_modules"], 2);
+    assert_eq!(first["incoming"]["total"], 1);
+    let hit = &first["incoming"]["matches"][0];
+    assert_eq!(hit["caller"], "Печать");
+    assert_eq!(hit["line"], 2);
+    assert_eq!(hit["source"]["object_uuid"], source);
+    assert_eq!(hit["source"]["capture_id"], old["capture_id"]);
+    assert_eq!(hit["source"]["revision"], old["capture_version"]);
+    assert_eq!(hit["source"]["source_sha256"], old["source_sha256"]);
+    bank.mark_edited(source);
+    let excluded = reply(&mut bank, &c, CONTEXT, args.clone());
+    assert_eq!(excluded["incoming"]["omitted_modules"], 1);
+    assert_eq!(excluded["incoming"]["total"], 0);
+    let historical = json!({"source_domain":DOMAIN,"capture_id":old["capture_id"]});
+    assert_eq!(reply(&mut bank,&c,EDITOR_PAGE,historical.clone())["body"],print);
+    // Simulate the independent receipt for a new, unsaved body.
+    c.targets.insert(source.into(), cfg("Document", OBJECT).targets.remove(OBJ).unwrap());
+    let new = capture(&mut bank, &c, source, OBJECT, 4);
+    assert!(bank.plan(EDITOR_PAGE,&historical,&c,Some(SID),11.).is_err());
+    let changed = reply(&mut bank, &c, CONTEXT, args.clone());
+    assert_eq!(changed["incoming"]["total"], 0);
+    assert_eq!(changed["incoming"]["omitted_modules"], 0);
+    assert!(changed["incoming"]["inputs"].as_array().unwrap().iter().any(|v|
+        v["capture_id"] == new["capture_id"] && v["source_sha256"] == new["source_sha256"]));
+    bank.mark_edited(OBJ);
+    assert!(matches!(bank.plan(CONTEXT,&args,&c,Some(SID),11.),Err("BSL_INCOMING_STALE")));
+    bank.retire();
+    assert!(bank.plan(CONTEXT,&args,&c,Some(SID),11.).is_err());
+}
+
+#[test]
+fn incoming_never_crosses_sessions_or_uses_an_expired_capture() {
+    let source = "00000000-0000-0000-0000-000000000003";
+    let export = "Procedure Total() Export\nEndProcedure";
+    let text = "Procedure Caller()\n Reports.Total();\nEndProcedure";
+    let mut c = cfg("CommonModule",export);
+    c.targets.insert(source.into(),cfg("Report",text).targets.remove(OBJ).unwrap());
+    let mut bank = Bank::default();
+    capture(&mut bank,&c,source,text,1);
+    let goal = capture(&mut bank,&c,OBJ,export,2);
+    let args = json!({"method_name":"Total","source_domain":DOMAIN,"capture_id":goal["capture_id"],
+        "object_uuid":OBJ,"property_uuid":PROP,
+        "incoming":{"qualifier":"Reports","expected_sha256":goal["source_sha256"],
+            "revision":goal["capture_version"]}});
+    let mut bad = args.clone();
+    bad["incoming"]["expected_sha256"] = json!("0".repeat(64));
+    assert!(bank.plan(CONTEXT,&bad,&c,Some(SID),11.).is_err());
+    bad = args.clone();
+    bad["incoming"]["other_capture"] = json!("b".repeat(32));
+    assert!(bank.plan(CONTEXT,&bad,&c,Some(SID),11.).is_err());
+    assert!(bank.plan(CONTEXT,&args,&c,None,11.).is_err());
+    assert!(matches!(bank.plan(CONTEXT,&args,&c,Some(&"c".repeat(32)),11.),
+        Err("BSL_INCOMING_SCOPE")));
+    bank.entries[0].deadline = 11.;
+    let out = reply(&mut bank,&c,CONTEXT,args.clone());
+    assert_eq!(out["incoming"]["total"],0);
+    assert_eq!(out["incoming"]["omitted_modules"],1);
+    assert!(bank.plan(CONTEXT,&args,&c,Some(SID),71.).is_err());
+}

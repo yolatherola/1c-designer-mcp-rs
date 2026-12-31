@@ -104,7 +104,8 @@ fn id(n: u32) -> String {
 fn fixture(text: &str) -> (Reader, Value) {
     let mut grants = json!({});
     for n in 1..=6 {
-        grants[id(n)] = json!({"wire":{"property_uuid":PROP}});
+        grants[id(n)] = json!({"kind":if n == 2 {"CommonModule"} else {"Document"},
+            "wire":{"property_uuid":PROP}});
     }
     let r = Reader::new(
         Db::Fake(Fake {
@@ -266,4 +267,103 @@ fn lexical_direct_calls_are_scoped_and_ignore_comments_and_strings() {
     assert_eq!(first["direct_calls"][0]["resolution"], "local");
     assert_eq!(first["direct_calls"][1]["callee"], "Модуль.Общий");
     assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 1);
+}
+
+const EXPORTED: &str = "Функция Итог() Экспорт\nВозврат 1;\nКонецФункции";
+
+fn incoming_args(b: &Value, row: &Value) -> Value {
+    let mut args = target(b, 2);
+    args["method_name"] = json!("итог");
+    args["incoming"] = json!({"qualifier":"ИтОгИ","revision":row["revision"],
+        "expected_sha256":row["source_sha256"]});
+    args
+}
+
+#[test]
+fn incoming_uses_only_fresh_observations_and_no_implicit_reads() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    let args = incoming_args(&b, &goal);
+    let first = r.call(CONTEXT, args.clone()).unwrap();
+    assert_eq!(first["incoming"]["other_scanned_modules"], 0);
+    assert_eq!(first["incoming"]["omitted_modules"], 5);
+    fake(&mut r).text = concat!(
+        "Процедура Печать()\r\n",
+        "// Итоги.Итог();\r\n",
+        "Стр = \"Итоги.Итог()\";\r\n",
+        "Справочник.Итоги.Итог();\r\n",
+        "ИТОГИ . // перенос\r\n",
+        "  Итог ();\r\n",
+        "КонецПроцедуры\r\n"
+    ).into();
+    let caller = r.call(OBSERVE, target(&b, 1)).unwrap();
+    fake(&mut r).text = "Процедура Итог()\nИтог(); Чужой.Итог();\nКонецПроцедуры".into();
+    r.call(OBSERVE, target(&b, 3)).unwrap();
+    let out = r.call(CONTEXT, args.clone()).unwrap();
+    let q = &out["incoming"];
+    assert_eq!(q["total"], 1);
+    assert_eq!(q["other_scanned_modules"], 2);
+    assert_eq!(q["omitted_modules"], 3);
+    assert_eq!(q["matches"][0]["caller"], "Печать");
+    assert_eq!(q["matches"][0]["line"], 6);
+    assert_eq!(q["matches"][0]["source"]["object_uuid"], id(1));
+    assert_eq!(q["matches"][0]["source"]["source_sha256"], caller["source_sha256"]);
+    assert_eq!(q["global_resolution"], "UNVERIFIED");
+    assert_eq!(q["configuration_wide"], false);
+    assert_eq!(out["writer_authorized"], false);
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 3);
+    let mut plain = args.clone();
+    plain.as_object_mut().unwrap().remove("incoming");
+    assert!(r.call(CONTEXT, plain).unwrap().get("incoming").is_none());
+    r.state.lock().unwrap().records.iter_mut().find(|v| v.id == id(1)).unwrap().fresh_until = 0.;
+    let after = r.call(CONTEXT, args.clone()).unwrap();
+    assert_eq!(after["incoming"]["total"], 0);
+    assert_eq!(after["incoming"]["omitted_modules"], 4);
+    fake(&mut r).text = EXPORTED.into();
+    r.call(OBSERVE, target(&b, 2)).unwrap();
+    assert_eq!(r.call(CONTEXT, args.clone()).unwrap_err()["code"], "BSL_INCOMING_STALE");
+    r.call(CLOSE, b).unwrap();
+    assert!(r.call(CONTEXT, args).is_err());
+}
+
+#[test]
+fn incoming_refuses_untrusted_scope_stale_pins_and_ambiguous_exports() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    let args = incoming_args(&b, &goal);
+    for n in 0..10 {
+        let mut bad = args.clone();
+        match n {
+            0 => bad["incoming"]["revision"] = json!(0),
+            1 => bad["incoming"]["expected_sha256"] = json!("a".repeat(64)),
+            2 => bad["incoming"]["qualifier"] = json!("Alias.X"),
+            3 => bad["incoming"]["path"] = json!("extra"),
+            4 => bad["object_uuid"] = json!(id(1)),
+            5 => bad["include_stale"] = json!(true),
+            6 => bad["generation"] = json!(0),
+            7 => bad["source_domain"] = json!("main_saved"),
+            8 => bad["method_name"] = json!("Absent"),
+            _ => bad["incoming"] = Value::Null,
+        }
+        assert!(r.call(CONTEXT, bad).is_err(), "{n}");
+    }
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 1);
+    for body in [format!("{EXPORTED}\n{EXPORTED}"), EXPORTED.replace("Экспорт", "")] {
+        fake(&mut r).text = body;
+        let new = r.call(OBSERVE, target(&b, 2)).unwrap();
+        assert_eq!(r.call(CONTEXT, incoming_args(&b, &new)).unwrap_err()["code"],
+            "BSL_INCOMING_UNIQUE_EXPORT_REQUIRED");
+    }
+}
+
+#[test]
+fn incoming_bounds_returned_sites_but_counts_all_calls() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    fake(&mut r).text = format!("Procedure Run()\n{}\nEndProcedure", "Итоги.Итог(); ".repeat(70));
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    let out = r.call(CONTEXT, incoming_args(&b, &goal)).unwrap();
+    assert_eq!(out["incoming"]["total"], 70);
+    assert_eq!(out["incoming"]["matches"].as_array().unwrap().len(), 64);
+    assert_eq!(out["incoming"]["truncated"], true);
 }

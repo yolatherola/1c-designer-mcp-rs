@@ -95,6 +95,9 @@ fn schema(name: &str) -> Option<Value> {
                 json!({"default":0,"maximum":100000,"minimum":0,"title":"Offset","type":"integer"});
         }
         CONTEXT | EDITOR_CONTEXT => {
+            if name == CONTEXT {
+                p["incoming"] = crate::saved::incoming::schema();
+            }
             p["method_name"] = json!({"maxLength":256,"minLength":1,"pattern":pattern,"title":"Method Name","type":"string"});
             required.push("method_name");
         }
@@ -132,7 +135,8 @@ pub(crate) fn tool(name: &str) -> Option<Tool> {
             "Read Unicode code points from this RAM snapshot. Continuation requires the exact source SHA-256."
         }
         SEARCH | SEARCH_EDITOR => "Search lexical declarations within this RAM snapshot.",
-        CONTEXT | EDITOR_CONTEXT => {
+        CONTEXT => "Get common-module context. Optional incoming searches other current captures for qualified call candidates. No new read or semantic resolution.",
+        EDITOR_CONTEXT => {
             "Get bounded lexical context within this RAM snapshot. No cross-module resolution."
         }
         CLOSE | CLOSE_EDITOR => "Forget this RAM snapshot without disconnecting the editor.",
@@ -173,6 +177,7 @@ pub(super) fn validate(name: &str, args: &Value) -> Check<()> {
         let ok = match key.as_str() {
             "nocache" => v == true,
             "source_domain" => v == DOMAIN,
+            "incoming" => crate::saved::incoming::valid(v),
             "object_uuid" | "property_uuid" => v.as_str().is_some_and(crate::profile::uuid),
             "capture_id" | "change_id" => v.as_str().is_some_and(|s| hex(s, 32)),
             "expected_sha256" => {

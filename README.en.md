@@ -8,10 +8,13 @@ A local [Model Context Protocol](https://modelcontextprotocol.io/) server writte
 
 With the corresponding profiles, `saved_search_symbols` and `saved_get_context` cover previously observed modules. For unsaved text, `live_get_editor_context` reports callers and callees within one editor snapshot. Ambiguous links stay unresolved. Configuration-wide indexing is still planned. Syntax checking requires an optional external analyzer.
 
-Run the following examples on Windows x64 without a 1C session. The first checks ambiguous names and bounded context. The second runs a [Rust client](components/designer-mcp-rs/tests/stdio/template_batch.rs) against temporary XML files.
+For a unique exported method in a common module, add an optional `incoming` object to `saved_get_context` or `live_get_context`. Supply `qualifier` (the name before the dot), `expected_sha256` (the target's `source_sha256`) and `revision` (saved revision or live `capture_version`). The search looks for qualified calls in other fresh observations of that same binding. It never combines saved and live sources. A name match is a candidate since a variable can have the same name as a module. Check `omitted_modules`, `valid_until` and `truncated` before relying on an empty or partial result.
+
+Run these examples on Windows x64 without a 1C session. The first two commands use synthetic modules and simulated editor receipts. The last runs a [Rust client](components/designer-mcp-rs/tests/stdio/template_batch.rs) against temporary XML files.
 
 ```powershell
 cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --locked bounded_context
+cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --locked incoming_
 cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --locked --test stdio template_batch::
 ```
 

@@ -22,6 +22,7 @@ pub(super) struct Bank {
     pub(super) direct_terminal: bool,
     closed: Option<(bool, String)>,
     entries: VecDeque<Entry>,
+    edited: HashSet<String>,
     seen: HashSet<String>,
     last_time: Option<f64>,
 }
@@ -165,7 +166,14 @@ impl Bank {
         Ok((bank, args))
     }
 
+    // Historical reads by capture ID remain available. A known edit excludes
+    // the old version from new multi-module queries until its next capture.
+    pub(super) fn mark_edited(&mut self, uid: &str) {
+        self.edited.insert(uid.to_owned());
+    }
+
     pub(super) fn retire(&mut self) {
+        self.edited.clear();
         self.closed = None;
         self.entries.clear();
         self.seen.clear();
@@ -271,7 +279,24 @@ impl Bank {
             need(self.seen.len() < 64, "LIVE_READ_BUDGET")?;
             return Ok(Action::Read(field(&entry.meta, "object_uuid")?.into()));
         }
-        Ok(Action::Reply(entry.cached(name, a, at)?))
+        let mut row = entry.cached(name, a, at)?;
+        if name == CONTEXT && a.get("incoming").is_some() {
+            let pin = field(&entry.meta, "scope_sha256")?;
+            let session = sid.ok_or(BAD)?;
+            let operation = sha256(format!("{pin}:{session}").as_bytes());
+            need(entry.meta["operation_id"] == operation[..32], "BSL_INCOMING_SCOPE")?;
+            need(!self.edited.contains(field(&entry.meta, "object_uuid")?), "BSL_INCOMING_STALE")?;
+            let sources = self.entries.iter().filter_map(|e| {
+                if self.edited.contains(e.meta["object_uuid"].as_str()?) {
+                    return None;
+                }
+                e.index.as_ref().map(|index| (index, &e.meta["capture_id"]))
+            });
+            let extra = entry.index.as_ref().ok_or("LIVE_UNINDEXABLE")?
+                .incoming(a, sources, cfg.targets.len(), at)?;
+            row["incoming"] = extra;
+        }
+        Ok(Action::Reply(bounded(row)?))
     }
 
     fn publish(
@@ -351,6 +376,7 @@ impl Bank {
             "UNINDEXABLE"
         });
         self.entries.retain(|e| e.meta["object_uuid"] != snap.uid);
+        self.edited.remove(&snap.uid);
         if self.entries.len() >= 8 {
             self.entries.pop_front();
         }
@@ -452,6 +478,9 @@ impl Editor {
                     let end = now().map_err(|code| self.refuse(code))?;
                     if !row["valid_until"].as_f64().is_some_and(|deadline| {
                         end < deadline && row["captured_at"].as_f64().is_some_and(|t| t <= end)
+                            && row.get("incoming").is_none_or(|v| {
+                                v["valid_until"].as_f64().is_some_and(|until| end < until)
+                            })
                     }) {
                         if let Some(bank) = &mut self.live {
                             bank.prune(end).map_err(|code| self.refuse(code))?;

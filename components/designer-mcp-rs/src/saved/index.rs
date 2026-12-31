@@ -1,10 +1,12 @@
 //! Lexical BSL metadata only. Never resolve a global call or retain a module body.
 pub(super) mod context;
+pub(crate) mod incoming;
 use super::*;
 use std::collections::BTreeSet;
 
 pub(super) struct Module {
     methods: Vec<Method>,
+    sites_complete: bool,
 }
 struct Method {
     name: String,
@@ -15,6 +17,7 @@ struct Method {
     start: usize,
     end: usize,
     calls: Vec<(String, usize)>,
+    sites: Vec<incoming::Site>,
 }
 fn ident(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
@@ -177,6 +180,7 @@ pub(super) fn parse(text: &str) -> Check<Module> {
     let mut methods = Vec::new();
     let mut i = 0;
     let mut edges = 0;
+    let mut site_budget = 8193;
     while i < lines.len() {
         let start = i;
         let trimmed = code[i].trim_start();
@@ -266,10 +270,11 @@ pub(super) fn parse(text: &str) -> Check<Module> {
             start: start + 1,
             end: last,
             calls: graph,
+            sites: incoming::collect(&code, end + 1, last - 1, &mut site_budget),
         });
         i += 1;
     }
-    Ok(Module { methods })
+    Ok(Module { methods, sites_complete: site_budget != 0 })
 }
 fn symbol(r: &Observation, m: &Method, scope: &Value, t: f64) -> Value {
     json!({"target":r.target(),"source_sha256":r.digest,"revision":r.revision,"scope":scope,

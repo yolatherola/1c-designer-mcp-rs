@@ -9,6 +9,7 @@ use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, sync::Mutex};
 mod index;
+pub(crate) use index::incoming;
 #[cfg(test)]
 mod tests;
 
@@ -46,7 +47,7 @@ fn schema(name: &str) -> Option<(&'static str, Value)> {
             "Read raw Unicode code points including BOM and CRLF. Pin the source hash for continuation."
         }
         SEARCH => "Search observed symbols only. No implicit source read.",
-        CONTEXT => "Get lexical direct calls in an observed method without reading the source.",
+        CONTEXT => "Get direct calls. Optional incoming searches fresh observed modules for qualified calls to a unique common-module export. No new read or semantic resolution.",
         REFRESH => "Refresh up to four stale observations in the selected binding.",
         CLOSE => "Retire only the exact saved binding, dropping all observations.",
         _ => return None,
@@ -80,6 +81,7 @@ fn schema(name: &str) -> Option<(&'static str, Value)> {
             props["limit"] = json!({"type":"integer","minimum":1,"maximum":100,"default":25});
         } else {
             req.push("method_name");
+            props["incoming"] = incoming::schema();
             props["method_name"] = json!({"type":"string","minLength":1,"maxLength":256});
         }
     }
@@ -120,6 +122,7 @@ fn validate(name: &str, args: &Value) -> Check<()> {
             "nocache" => v == true,
             "expected_sha256" => v.is_null() || v.as_str().is_some_and(|s| hex(s, 64)),
             "binding_token" => v.as_str().is_some_and(|s| hex(s, 32)),
+            "incoming" => incoming::valid(v),
             "object_uuid" | "property_uuid" => v
                 .as_str()
                 .is_some_and(|s| uuid(s) && s == s.to_ascii_lowercase()),
@@ -205,6 +208,7 @@ pub struct Reader {
     domain: &'static str,
     root: String,
     properties: BTreeMap<String, String>,
+    common: std::collections::BTreeSet<String>,
     session: String,
     state: Mutex<State>,
 }
@@ -233,6 +237,20 @@ pub(crate) struct LiveIndex {
     scope: Value,
 }
 impl LiveIndex {
+    pub(crate) fn incoming<'a>(
+        &self, args: &Value, sources: impl Iterator<Item = (&'a Self, &'a Value)>,
+        granted: usize, at: f64,
+    ) -> Check<Value> {
+        let mut candidates = Vec::new();
+        for (index, capture) in sources {
+            need(index.scope["root_uuid"] == self.scope["root_uuid"]
+                && index.scope["container_token"] == self.scope["container_token"],
+                "BSL_INCOMING_SCOPE")?;
+            candidates.push((&index.observation, Some(capture)));
+        }
+        incoming::query(args, &self.observation, candidates.into_iter(), granted, at)
+    }
+
     pub(crate) fn build(meta: &Value, body: &str, revision: u64) -> Check<Self> {
         let string = |key: &str| meta[key].as_str().map(str::to_owned).ok_or(BAD);
         Ok(Self {
@@ -293,7 +311,11 @@ impl Reader {
     fn new(db: Db, domain: &'static str) -> Check<Self> {
         let (root, grants) = db.identity()?;
         let mut properties = BTreeMap::new();
+        let mut common = std::collections::BTreeSet::new();
         for (id, grant) in grants.as_object().ok_or(BAD)? {
+            if grant["kind"] == "CommonModule" {
+                common.insert(id.clone());
+            }
             let prop = grant["wire"]["property_uuid"].as_str().ok_or(BAD)?;
             need(uuid(id) && uuid(prop) && prop != id, BAD)?;
             properties.insert(id.clone(), prop.to_owned());
@@ -304,6 +326,7 @@ impl Reader {
             domain,
             root,
             properties,
+            common,
             session: token()?,
             state: Mutex::default(),
         })
@@ -386,7 +409,8 @@ impl Reader {
                     && self
                         .properties
                         .iter()
-                        .all(|(id, p)| grants[id]["wire"]["property_uuid"] == *p),
+                        .all(|(id, p)| grants[id]["wire"]["property_uuid"] == *p
+                            && self.common.contains(id) == (grants[id]["kind"] == "CommonModule")),
                 "SAVED_SCOPE",
             )?;
             let t = now()?;
@@ -435,7 +459,15 @@ impl Reader {
             SEARCH | CONTEXT => {
                 let scope = json!({"root_uuid":self.root,"container_token":self.session,"generation":s.generation,
  "source_kind":if self.domain=="main_saved"{"editable"}else{"database"}});
-                index::query(&s.records, &scope, a, t)?
+                let mut result = index::query(&s.records, &scope, a, t)?;
+                if a.get("incoming").is_some() {
+                    need(self.common.contains(id), "BSL_INCOMING_COMMON_REQUIRED")?;
+                    let target = s.records.iter().find(|r| r.id == id).ok_or("BSL_INCOMING_STALE")?;
+                    let extra = incoming::query(a, target, s.records.iter().map(|r| (r, None)),
+                        self.properties.len(), t)?;
+                    result["incoming"] = extra;
+                }
+                result
             }
             REFRESH => {
                 let ids: Vec<_> = s
@@ -459,7 +491,12 @@ impl Reader {
             }
             _ => return Err(BAD),
         };
-        need(now()? < s.until, STALE)?;
+        let end = now()?;
+        need(end < s.until, STALE)?;
+        if a.get("incoming").is_some() {
+            need(out["incoming"]["valid_until"].as_f64().is_some_and(|until| end < until),
+                "BSL_INCOMING_STALE")?;
+        }
         out["binding_token"] = json!(s.token);
         out["binding_retired"] = json!(false);
         Ok(out)

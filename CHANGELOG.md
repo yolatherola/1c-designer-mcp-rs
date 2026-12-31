@@ -2,6 +2,11 @@
 
 ## 2026-12-31
 
+### Поиск вызовов между модулями / Cross-module caller search
+
+- Параметр `incoming` в `saved_get_context` и `live_get_context` ищет явные вызовы экспортного метода по прочитанным модулям. Сохранённые модули и снимки редактора проверяются раздельно. Команды возвращают возможные связи и число пропущенных модулей. Новые [примеры](README.md) работают без 1С.
+- Opt in to lexical caller search across fresh observations. Results identify each source version, show partial coverage and exclude snapshots superseded by a confirmed edit. The [examples](README.en.md) use synthetic modules.
+
 ### Контекст BSL и пакеты макетов / BSL context and template batches
 
 - Добавлены проверка 1–32 существующих XML-макетов, сохранение локального пакета по явной настройке и независимая проверка после перезапуска. В README появились примеры уже доступного поиска по BSL и его ограничения.
