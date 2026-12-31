@@ -471,6 +471,7 @@ impl Channel {
         let (path, pin, input, output, direct, supervisor) = if read == "--prepared" {
             need(flag == "--owned-editor", "EDITOR_ARGS")?;
             let broker = crate::session::bootstrap::channels::Broker::parse(extra)?;
+            let assignments = broker.as_ref().map(|b| b.assignments()).transpose()?.flatten();
             let inherited = if broker.is_none() {
                 Some(wire::host::Direct::private(extra)?)
             } else {
@@ -479,7 +480,7 @@ impl Channel {
             let started = crate::session::bootstrap::start(&path, &pin, write, broker)?;
             let direct = match (inherited, started.pairs) {
                 (Some(direct), None) => direct,
-                (None, Some(pairs)) => wire::host::Direct::local(pairs),
+                (None, Some(pairs)) => wire::host::Direct::local(pairs, assignments),
                 _ => return Err("DIRECT_PIPES"),
             };
             (started.path, started.pin, started.input, started.output, Some(direct), Some(started.supervisor))

@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка разрешений помощника / Helper assignments
+
+В режиме `--assigned-stdio` сервер выдаёт одно разрешение на каждое из трёх подключений, проверяет ответ и при закрытии сопоставляет разрешения с журналом. Для испытания редактора 8.3.18.1208 x86 по-прежнему нужен внешний запуск помощника. Тесты разрешений доступны без 1С.
+
+The server issues one grant per connection in the prepared editor fixture, verifies the response and reconciles the grants against the session log. The 8.3.18.1208 x86 editor still uses an external helper factory. Grant tests run without 1C.
+
 ### Каналы учебного редактора / Local editor channels
 
 В режиме `--local-stdio` Rust создаёт три пары каналов, проверяет владельца и пробный обмен до запуска учебного редактора. Передача шести дополнительных дескрипторов не требуется. Тесты каналов доступны без 1С. Для редактора нужен отдельный стенд 8.3.18.1208 x86 с внешним клиентом.

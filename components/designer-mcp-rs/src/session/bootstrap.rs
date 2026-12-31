@@ -50,7 +50,8 @@ fn mode(install: &Value) -> Check<()> {
 
 fn unused(root: &Path) -> Check<()> {
     for name in [MARK, "rust-controller.publishing", "rust-channels.json",
-        "rust-channels.publishing", "launch.publishing",
+        "rust-channels.publishing", "rust-permit-1.json", "rust-permit-2.json",
+        "rust-permit-3.json", "launch.publishing",
         "launch.json", "serve-runtime.json", "retained.json", "serve-modules.json"] {
         no_file(&root.join(name))?;
     }

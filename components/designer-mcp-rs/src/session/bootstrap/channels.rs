@@ -19,6 +19,7 @@ use windows_sys::Win32::{
 pub(crate) type Pairs = [(File, File); 3];
 
 pub(crate) struct Broker {
+    assigned: bool,
     pid: u32,
     birth: String,
     process: Process,
@@ -117,15 +118,25 @@ fn challenge((input, output): &mut (File, File), index: usize, until: Instant) -
 }
 
 impl Broker {
+    pub(crate) fn assignments(&self) -> Check<Option<dispatch::supervisor::Assignments>> {
+        if self.assigned {
+            let owner = Process::open(self.pid, &self.birth, None)?;
+            Ok(Some(dispatch::supervisor::Assignments::new(self.pid, owner)))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(crate) fn parse(extra: &[OsString]) -> Check<Option<Self>> {
-        if !extra.first().is_some_and(|s| s == "--local-stdio") {
+        let assigned = extra.first().is_some_and(|s| s == "--assigned-stdio");
+        if !assigned && !extra.first().is_some_and(|s| s == "--local-stdio") {
             return Ok(None);
         }
         let [_, birth] = extra else { return Err("CHANNEL_ARGS") };
         let birth = birth.to_str().filter(|s| hex(s, 16)).ok_or("CHANNEL_ARGS")?;
         let pid = stdio_owner(STD_INPUT_HANDLE)?;
         need(pid == stdio_owner(STD_OUTPUT_HANDLE)?, "CHANNEL_STDIO")?;
-        Ok(Some(Self { pid, birth: birth.into(), process: Process::open(pid, birth, None)? }))
+        Ok(Some(Self { assigned, pid, birth: birth.into(), process: Process::open(pid, birth, None)? }))
     }
 
     pub(super) fn connect(self, root: &Path, controller: &str) -> Check<(Pairs, Lease)> {
@@ -133,11 +144,15 @@ impl Broker {
         let id = nonce()?;
         let mut pairs = [pair(&id, 0)?, pair(&id, 1)?, pair(&id, 2)?];
         let path = root.join("rust-channels.json");
-        let digest = publish_signal(&path, json!({
+        let mut record = json!({
             "server":std::process::id(), "serverBirth":server_birth()?,
             "broker":self.pid, "brokerBirth":self.birth, "controller":controller,
             "nonce":id, "pairs":3, "automaticRetry":false
-        }))?;
+        });
+        if self.assigned {
+            record["assignment"] = json!("rust-v1");
+        }
+        let digest = publish_signal(&path, record)?;
         let signal = lock(&path, &digest)?;
         let until = Instant::now() + Duration::from_secs(10);
         for (input, output) in &pairs {
@@ -198,7 +213,7 @@ mod tests {
     fn negotiates_three_pairs_once_before_relay() {
         let pid = std::process::id();
         let birth = server_birth().unwrap();
-        let broker = Broker { process: Process::open(pid, &birth, None).unwrap(), pid, birth };
+        let broker = Broker { assigned: false, process: Process::open(pid, &birth, None).unwrap(), pid, birth };
         let root = std::env::temp_dir().join(nonce().unwrap());
         fs::create_dir(&root).unwrap();
         let dir = root.clone();

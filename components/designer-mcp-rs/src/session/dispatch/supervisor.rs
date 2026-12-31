@@ -5,6 +5,9 @@ use super::*;
 use std::io::{BufRead, Read};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+mod assignment;
+pub(crate) use assignment::Assignments;
+
 pub(in crate::session) const DIR: &str = "rust-supervisor";
 const RUNTIME_FILE: &str = "serve-runtime.json";
 
@@ -101,11 +104,24 @@ pub(in crate::session) fn review(scope: &Scope) -> Check<()> {
             && read(&root.join("serve-modules.json"))? == json!([]),
         "SUPERVISOR_RUNTIME",
     )?;
+    let channels = root.join("rust-channels.json");
+    let assigned = if no_file(&channels).is_ok() {
+        false
+    } else {
+        let record = read(&channels)?;
+        need(record["server"] == start["server"] && record["serverBirth"] == start["serverBirth"]
+            && record["pairs"] == 3 && record["automaticRetry"] == false
+            && record["controller"] == sha256(&bounded(&root.join("rust-controller.json"),4096)?)
+            && (record.get("assignment").is_none() || record["assignment"] == "rust-v1"),
+            "ASSIGNMENT_CHANNELS")?;
+        record["assignment"] == "rust-v1"
+    };
     let mut previous = 0;
     let mut expected = BTreeMap::new();
     for (i, s) in rows.iter().enumerate() {
         let n = i + 1;
         let req = opening(&scope.pin, &state, field(s, "lease")?, n, previous);
+        assignment::review_permit(root, n, &req, assigned)?;
         let end = &s["end"];
         let host = json!({"pid":end["hostPid"],"birth":end["hostBirth"]});
         expected.insert(format!("open-{n}.json"), digest(&req)?);

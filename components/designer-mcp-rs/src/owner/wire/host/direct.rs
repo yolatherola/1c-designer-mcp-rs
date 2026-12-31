@@ -2,10 +2,12 @@
 //! launches the existing helper but never handles a source-bearing frame.
 use super::*;
 use crate::session::dispatch::{FrameProof, Gate};
+use crate::session::dispatch::supervisor::Assignments;
 use std::collections::{BTreeSet, VecDeque};
 
 pub(in crate::owner) struct Direct {
     available: VecDeque<(File, File)>,
+    assignments: Option<Assignments>,
     active: Option<Connected>,
 }
 struct Connected {
@@ -94,8 +96,8 @@ impl Connected {
 }
 
 impl Direct {
-    pub(in crate::owner) fn local(pairs: [(File, File); 3]) -> Self {
-        Self { available: pairs.into(), active: None }
+    pub(in crate::owner) fn local(pairs: [(File, File); 3], assignments: Option<Assignments>) -> Self {
+        Self { available: pairs.into(), assignments, active: None }
     }
 
     // The managed launcher owns the control channel. Only the six external
@@ -110,7 +112,7 @@ impl Direct {
         for pair in extra[1..].chunks_exact(2) {
             available.push_back((take(&pair[0])?, take(&pair[1])?));
         }
-        Ok(Self { available, active: None })
+        Ok(Self { available, assignments: None, active: None })
     }
 
     pub(in crate::owner) fn open(
@@ -136,12 +138,17 @@ impl Direct {
             self.active.is_none() && job["name"] == ATTACH,
             "DIRECT_CONNECTED",
         )?;
-        let pair = self.available.pop_front().ok_or("DIRECT_USED")?;
+        let mut pair = self.available.pop_front().ok_or("DIRECT_USED")?;
         let id = job["id"].as_u64().ok_or("DIRECT_ID")?;
         send(output, job)?;
+        let assigned = self.assignments.as_mut().map(|a| a.issue(g, &mut pair)).transpose()?;
         let ready = parse(&line(input, 512)?)?;
         let host = &ready["host"];
         need(ready == json!({"id":id,"host":host}), "DIRECT_READY")?;
+        if let Some((expected, handle)) = &assigned {
+            need(host == expected, "ASSIGNMENT_CHANGED")?;
+            handle.verify()?;
+        }
         let (process, hello) = g.verify_helper(host)?;
         let mut link = Connected::start(pair, process, host.clone())?;
         let mut body = serde_json::to_vec(&hello).map_err(|_| "DIRECT_HELLO")?;

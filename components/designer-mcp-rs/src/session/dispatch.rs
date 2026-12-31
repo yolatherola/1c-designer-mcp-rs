@@ -49,25 +49,32 @@ impl Gate {
         )?;
         self.editor.verify()?;
         self.scope.observe(false)?;
-        let exe = PathBuf::from(std::env::var_os("SystemRoot").ok_or("STDIO_SYSTEM")?)
-            .join("SysWOW64/WindowsPowerShell/v1.0/powershell.exe");
-        // The environment may use C:\WINDOWS while the image query returns
-        // C:\Windows. Resolve once, then retain the exact image comparison.
-        let canonical = fs::canonicalize(&exe).map_err(|_| "STDIO_IMAGE")?;
-        let name = canonical
-            .to_str()
-            .and_then(|s| s.strip_prefix(r"\\?\"))
-            .ok_or("STDIO_IMAGE")?;
-        need(
-            Path::new(name).is_absolute()
-                && name.eq_ignore_ascii_case(&exe.to_string_lossy().replace('/', r"\")),
-            "STDIO_IMAGE",
-        )?;
-        let child = Process::waitable(pid, birth, Path::new(name))?;
+        let child = helper_process(pid, birth)?;
         let mut hello = self.state.clone();
         hello["reconnect"] = json!(n != 1);
         Ok((child, hello))
     }
+}
+
+fn helper_process(pid: u32, birth: &str) -> Check<Process> {
+    let exe = PathBuf::from(std::env::var_os("SystemRoot").ok_or("STDIO_SYSTEM")?)
+        .join("SysWOW64/WindowsPowerShell/v1.0/powershell.exe");
+    // The environment may use C:\WINDOWS while the image query returns
+    // C:\Windows. Resolve once, then retain the exact image comparison.
+    let canonical = fs::canonicalize(&exe).map_err(|_| "STDIO_IMAGE")?;
+    let name = canonical
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .ok_or("STDIO_IMAGE")?;
+    need(
+        Path::new(name).is_absolute()
+            && name.eq_ignore_ascii_case(&exe.to_string_lossy().replace('/', r"\")),
+        "STDIO_IMAGE",
+    )?;
+    Process::waitable(pid, birth, Path::new(name))
+}
+
+impl Gate {
     pub(crate) fn record_direct(&self, host: &Value, frames: &[FrameProof]) -> Check<()> {
         let n = self.leases.len();
         let rec = transport_record(
@@ -381,6 +388,19 @@ impl Gate {
             .verify()?;
         pinned(&self.scope.path, &self.scope.pin, M)?;
         no_file(&self.scope.config.root.join("retained.json"))?;
+        let lease = self.checked_owner(attaching)?;
+        if attaching {
+            need(
+                self.leases.len() < 3 && self.leases.insert(lease.clone()),
+                "DISPATCH_REUSE",
+            )?;
+            self.lease = Some(lease);
+        } else {
+            need(self.lease.as_ref() == Some(&lease), "DISPATCH_LEASE")?;
+        }
+        Ok(())
+    }
+    fn checked_owner(&self, attaching: bool) -> Check<String> {
         let bytes = bounded(&self.registry.with_extension("lease"), M)?;
         let owner = parse(&bytes)?;
         let lease = sha256(&bytes);
@@ -395,16 +415,7 @@ impl Gate {
                 && parse(&bounded(&self.registry, M)?)? == expected,
             "DISPATCH_OWNER",
         )?;
-        if attaching {
-            need(
-                self.leases.len() < 3 && self.leases.insert(lease.clone()),
-                "DISPATCH_REUSE",
-            )?;
-            self.lease = Some(lease);
-        } else {
-            need(self.lease.as_ref() == Some(&lease), "DISPATCH_LEASE")?;
-        }
-        Ok(())
+        Ok(lease)
     }
     pub(crate) fn control(&mut self, job: &Value) -> Check<()> {
         self.begin(job)?;
