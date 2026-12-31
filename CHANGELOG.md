@@ -2,6 +2,13 @@
 
 ## 2026-12-31
 
+### Макеты отчётов / Report templates
+
+- Добавлена двухэтапная подготовка изменения существующего макета отчёта в памяти Rust MCP. Поддержаны табличные документы и схемы компоновки данных. [Примеры](components/designer-mcp-rs/tests/stdio/templates.rs) проверяют ошибки в XML, смену процесса и подмену исходников.
+- The new offline profile checks two snapshots of an existing report template and plans a body-only change in memory. Try it without 1C using the [English instructions](README.en.md).
+
+### Редактор и формы / Editor and forms
+
 - Добавлен [запускаемый пример MCP на Rust](components/designer-mcp-rs/examples/inspect_form.rs). Он проверяет вложенность поля в учебном XML без установленной 1С.
 - В учебных режимах разделены сохранённый текст, конфигурация базы данных и снимок редактора. Добавлены проверки владельца, исходного текста и результата одной правки общего модуля в памяти.
 - Добавлен отдельный обработчик синтаксиса BSL. Для сборки нужен внешний парсер. Основной сервер собирается независимо.

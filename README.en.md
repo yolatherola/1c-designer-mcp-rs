@@ -22,6 +22,21 @@ The [Rust client](components/designer-mcp-rs/examples/inspect_form.rs) creates a
 - With a form profile, inspect a managed Form.xml or an ordinary Form.bin, compare the two with `compare_form_layout` or produce an HTML diagram with `render_form_preview`. The diagram represents source structure. Actual rendering depends on the client.
 - For a custom MCP client, use the PowerShell profile generator in the [Russian guide](README.md). Add the generated entry alongside existing servers. Only grant access to data you are willing to share with your client and its model provider.
 
+## Check a report template offline
+
+Use the [self-contained test client](components/designer-mcp-rs/tests/stdio/templates.rs) to try a spreadsheet and a data composition schema. This command creates synthetic XML files, starts the server and checks the resulting plans.
+
+```powershell
+cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --locked --test stdio templates::
+```
+
+For your own existing report template, use two local snapshots with the [profile example](components/designer-mcp-rs/README.md). Run `designer-mcp.exe --report-template <absolute-profile-path> --sha256 <profile-sha256>`. The report and template descriptors must match across snapshots. Only the body in `Ext/Template.xml` may differ. The profile pins the SHA-256 of every input, including any UTF-8 BOM.
+
+1. Call `prepare_template_change` with `sourceRoot`, `objectName`, `expectedUuid`, `expectedParentUuid`, `expectedTemplateType` and `expectedGoldTemplateSha256`. The last argument is the baseline template hash from `savedSha256`.
+2. In the same process, call `prepare_report_template_deployment` with the returned `changeId`, `fingerprint` and a new `requestKey` of 32 lowercase hexadecimal characters. The server rechecks all six files and returns a plan for the selected template alone.
+
+This mode keeps one preparation in memory. It never opens a database, checks out an object or imports a file. The result cannot establish that the database still matches your snapshot or authorize a write.
+
 ## Experimental features
 
 The [technical reference in Russian](components/designer-mcp-rs/README.md) covers saved module selection, editor snapshots, a single authorized in-memory change to a common module and a separate BSL syntax worker. These modes need extra components or test fixtures. The 1C platform, editor libraries, external transport, production credentials and private profiles are outside this repository.

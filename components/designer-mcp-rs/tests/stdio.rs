@@ -1,4 +1,6 @@
 //! Exercise the real child process without any language runtime on PATH.
+#[path = "stdio/templates.rs"]
+mod templates;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
