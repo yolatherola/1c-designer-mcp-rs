@@ -2,6 +2,11 @@
 
 ## 2026-12-31
 
+### Проверка исходников редактора / Editor source verification
+
+- Сервер и служба сеанса удерживают файлы открытыми на время одной сверки и повторно проверяют их имена перед закрытием. Тесты `live_sources_` работают на Windows без 1С. Работа с редактором требует отдельного стенда.
+- The server and supervisor hold source files for one check at a time and revalidate file identities before release. The `live_sources_` tests run on Windows without 1C. Editor integration requires a separate fixture.
+
 ### Проверка имени общего модуля / Common module name checks
 
 - Поиск входящих вызовов сверяет имя с UUID общего модуля и отмечает возможные совпадения с переменными и параметрами. Тесты `incoming_` доступны без 1С. Чтение реальных метаданных требует отдельного стенда.

@@ -610,25 +610,14 @@ impl Scope {
                 no_file(&c.root.join(name))?;
             }
         }
-        verify_files(&c.root, &self.assets)?;
-        if roundtrip::enabled(self) {
-            let stand = self
-                .dir
-                .file_name()
-                .and_then(|v| v.to_str())
-                .ok_or("SOURCE_ROOT")?;
-            let prefix = format!("build/{stand}/seed/");
-            let pins = self
-                .assets
-                .iter()
-                .filter_map(|(name, pin)| {
-                    name.strip_prefix(&prefix)
-                        .map(|p| (p.to_owned(), pin.clone()))
-                })
-                .collect();
-            exact_names(&self.dir.join("seed"), &pins)?;
+        // Only a live, supervised check owns this batch. Release every handle
+        // before checking the database or communicating with the editor.
+        // Closed-session readers may already own a separate outer scope.
+        if !exclusive && self.supervisor.is_some() && self.service.is_some() {
+            crate::profile::review::scoped(&c.root, || self.source_files())?;
+        } else {
+            self.source_files()?;
         }
-        exact_files(&self.dir.join("baseline"), &self.files)?;
         let path = self.dir.join("database/1Cv8.1CD");
         if let Some(file) = held {
             // Only the verified reader can supply its still-exclusive FileDB.
@@ -646,6 +635,27 @@ impl Scope {
             drop(database(&path, self.identity, exclusive)?);
         }
         Ok(())
+    }
+    fn source_files(&self) -> Check<()> {
+        verify_files(&self.config.root, &self.assets)?;
+        if roundtrip::enabled(self) {
+            let stand = self
+                .dir
+                .file_name()
+                .and_then(|v| v.to_str())
+                .ok_or("SOURCE_ROOT")?;
+            let prefix = format!("build/{stand}/seed/");
+            let pins = self
+                .assets
+                .iter()
+                .filter_map(|(name, pin)| {
+                    name.strip_prefix(&prefix)
+                        .map(|p| (p.to_owned(), pin.clone()))
+                })
+                .collect();
+            exact_names(&self.dir.join("seed"), &pins)?;
+        }
+        exact_files(&self.dir.join("baseline"), &self.files)
     }
     fn fresh(&self) -> Check<()> {
         for name in [

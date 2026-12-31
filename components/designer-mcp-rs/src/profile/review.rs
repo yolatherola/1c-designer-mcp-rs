@@ -1,6 +1,6 @@
-//! Synchronous, request-local file handles for closed-session verification.
+//! Synchronous file handles for one source check or closed-session review.
 //! No content, hashes, process observations or directory listings are cached.
-//! All other modes (including the exit writer) use the ordinary profile reads.
+//! Never span editor I/O, a second check or the exit writer.
 use super::*;
 use std::{cell::RefCell, collections::BTreeMap, os::windows::fs::FileExt};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -30,6 +30,19 @@ impl Drop for Reset {
 }
 
 pub(crate) fn scoped<T>(root: &Path, work: impl FnOnce() -> Check<T>) -> Check<T> {
+    run(root, work, release)
+}
+
+fn release(file: File) -> bool {
+    // SAFETY: each owning File is consumed exactly once, after its last use.
+    unsafe { CloseHandle(file.into_raw_handle()) != 0 }
+}
+
+fn run<T>(
+    root: &Path,
+    work: impl FnOnce() -> Check<T>,
+    mut close: impl FnMut(File) -> bool,
+) -> Check<T> {
     local_direct(root)?;
     ACTIVE.with(|slot| {
         let mut current = slot.borrow_mut();
@@ -44,7 +57,7 @@ pub(crate) fn scoped<T>(root: &Path, work: impl FnOnce() -> Check<T>) -> Check<T
     let _reset = Reset;
     let result = work();
     let batch = ACTIVE.with(|slot| slot.take()).ok_or(DRIFT)?;
-    let checked = result.and_then(|out| batch.verify_names().map(|()| out));
+    let checked = result.and_then(|out| batch.verify_names(&mut close).map(|()| out));
     // The checked result is not observable if releasing any lock failed.
     let mut closed = true;
     for file in batch
@@ -52,8 +65,7 @@ pub(crate) fn scoped<T>(root: &Path, work: impl FnOnce() -> Check<T>) -> Check<T
         .into_values()
         .chain(batch.dirs.into_values().rev())
     {
-        // SAFETY: each owning File is consumed exactly once, after its last use.
-        closed &= unsafe { CloseHandle(file.into_raw_handle()) } != 0;
+        closed &= close(file);
     }
     need(closed, "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN")?;
     checked
@@ -159,19 +171,23 @@ impl Batch {
         Ok(())
     }
 
-    fn verify_names(&self) -> Check<()> {
+    fn verify_names(&self, close: &mut impl FnMut(File) -> bool) -> Check<()> {
         local_direct(&self.root)?;
         // Re-resolve every name from the pinned root, parents before children.
         for (dir, map) in [(true, &self.dirs), (false, &self.files)] {
             for (path, held) in map {
                 let current = open(path, dir)?;
-                if !dir {
-                    single_file(&current)?;
-                }
-                need(
-                    crate::session::database_id(held)? == crate::session::database_id(&current)?,
-                    DRIFT,
-                )?;
+                let identity = (|| {
+                    if !dir {
+                        single_file(&current)?;
+                    }
+                    need(
+                        crate::session::database_id(held)? == crate::session::database_id(&current)?,
+                        DRIFT,
+                    )
+                })();
+                need(close(current), "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN")?;
+                identity?;
             }
         }
         Ok(())
@@ -196,6 +212,94 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn live_sources_resist_competing_writes_and_renames_until_return() {
+        fixture(|root, path| {
+            let parent = path.parent().unwrap();
+            let alternate = root.join("alternate");
+            let moved = root.join("moved");
+            fs::write(&alternate, b"two").unwrap();
+            scoped(root, || {
+                pinned(path, &hash(b"one"), 3)?;
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        assert!(fs::write(path, b"two").is_err());
+                        assert!(fs::rename(&alternate, path).is_err());
+                        assert!(fs::rename(parent, &moved).is_err());
+                    })
+                    .join()
+                    .unwrap()
+                });
+                pinned(path, &hash(b"one"), 3)?;
+                Ok(())
+            })
+            .unwrap();
+            fs::rename(parent, &moved).unwrap();
+            fs::rename(&moved, parent).unwrap();
+            fs::rename(&alternate, path).unwrap();
+            assert_eq!(scoped(root, || pinned(path, &hash(b"one"), 3)), Err("PROFILE_DRIFT"));
+        });
+    }
+
+    #[test]
+    fn live_sources_reject_parent_substitution_at_final_check() {
+        fixture(|root, path| {
+            let other = root.join("other");
+            fs::create_dir(&other).unwrap();
+            let result = scoped(root, || {
+                bounded(path, 3)?;
+                ACTIVE.with(|s| {
+                    s.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .dirs
+                        .insert(path.parent().unwrap().to_owned(), open(&other, true).unwrap());
+                });
+                Ok(())
+            });
+            assert_eq!(result, Err(DRIFT));
+            fs::remove_dir(other).unwrap();
+        });
+    }
+
+    #[test]
+    fn live_sources_never_reuse_the_previous_directory_listing() {
+        fixture(|root, path| {
+            let dir = path.parent().unwrap();
+            let pins = BTreeMap::from([("proof.json".to_string(), hash(b"one"))]);
+            let extra = dir.join("extra");
+            let verify = || crate::session::exact_files(dir, &pins);
+            scoped(root, verify).unwrap();
+            fs::write(&extra, b"new").unwrap();
+            assert_eq!(scoped(root, verify), Err("SAVED_EXTRA"));
+            fs::remove_file(extra).unwrap();
+            scoped(root, verify).unwrap();
+        });
+    }
+
+    #[test]
+    fn live_sources_surface_close_failure_and_release_remaining_handles() {
+        fixture(|root, path| {
+            // Report one failure after actually closing the handle. Test both
+            // re-opened names and the original locks, including a failed read.
+            for (fail, drift, expected) in [(1, false, 4), (4, false, 6), (1, true, 3)] {
+                let mut count = 0;
+                let result = run(
+                    root,
+                    || pinned(path, &hash(if drift { b"two" } else { b"one" }), 3),
+                    |file| {
+                        assert!(release(file));
+                        count += 1;
+                        count != fail
+                    },
+                );
+                assert_eq!(result, Err("APPLIED_COMMON_MODULE_CLOSE_UNKNOWN"));
+                assert_eq!(count, expected);
+                fs::write(path, b"one").unwrap();
+            }
+        });
     }
 
     #[test]
