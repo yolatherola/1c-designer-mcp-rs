@@ -29,6 +29,7 @@ pub(super) struct Binding {
     resource_hashes: Option<Hashes>,
     preparation: Option<Preparation>,
     commit: Option<commit::Authority>,
+    staging: Option<commit::staging::Grant>,
     version: u64,
 }
 
@@ -75,6 +76,10 @@ fn report_history_only_omission_enables_unpinned_comparison() {
 }
 
 impl Binding {
+    pub(super) fn can_stage(&self) -> bool {
+        self.staging.is_some()
+    }
+
     pub(super) fn can_commit(&self) -> bool {
         self.commit.is_some()
     }
@@ -95,13 +100,17 @@ impl Binding {
                     &self.comment_sha256, &self.plan_fingerprint].iter().all(|v| hex(v, 64)),
             AUTHORITY,
         )?;
-        if let Some(p) = &self.preparation {
+        if let Some(grant) = &self.staging {
+            need(self.preparation.is_none() && self.commit.is_none() && self.resource_hashes.is_none(),AUTHORITY)?;
+            grant.validate(self)?;
+        }
+        if let Some(p) = self.preparation.as_ref().or_else(||self.staging.as_ref().map(|g|&g.baseline)) {
             if let Some([id,h]) = &p.previous_pack {
                 need(self.version == 2 && hex(id,40) && hex(h,64),AUTHORITY)?;
             }
             need(hex(&p.capture_sha256,64) && hex(&p.previous_version_sha256,64)
-                && self.resource_hashes.as_ref().is_some_and(|pins|
-                    pins.len() == if self.version == 2 { 7 } else { 4 })
+                && (self.can_stage() || self.resource_hashes.as_ref().is_some_and(|pins|
+                    pins.len() == if self.version == 2 { 7 } else { 4 }))
                 && p.previous_resource_hashes.len() == (self.version-1) as usize
                 && p.previous_resource_hashes.iter().all(|(name,h)|
                     uuid(name.strip_suffix(".0").unwrap_or(name)) && hex(h,64))
@@ -134,6 +143,14 @@ impl Binding {
         &self, plan: &Value, fingerprint: &str, prepare: bool,
         head: Option<&str>, compared: Option<&str>, recheck: impl FnOnce() -> Check<()>,
     ) -> Check<Value> {
+        need(!self.can_stage(),SCOPE)?;
+        self.observe(plan,fingerprint,prepare.then_some(report::Step::Prepare),head,compared,recheck)
+    }
+
+    fn observe(
+        &self, plan:&Value, fingerprint:&str, step:Option<report::Step<'_>>,
+        head:Option<&str>, compared:Option<&str>, recheck:impl FnOnce() -> Check<()>,
+    ) -> Check<Value> {
         self.validate()?;
         need(self.plan_fingerprint == fingerprint
             && plan["rootPermission"] == (self.version == 2), "REPORT_HISTORY_PLAN")?;
@@ -157,16 +174,23 @@ impl Binding {
                     version: self.version, members: &members, root: &self.root_uuid,
                     actor: &self.actor_sha256, peer: &self.peer_sha256, comment: &self.comment_sha256,
                 };
-                let proof = if prepare {
-                    let p = self.preparation.as_ref().ok_or(AUTHORITY)?;
+                let proof = if let Some(step) = step {
+                    let p = self.preparation.as_ref().or_else(||self.staging.as_ref().map(|g|&g.baseline))
+                        .ok_or(AUTHORITY)?;
                     let before: Hashes = serde_json::from_value(plan["beforeHashes"].clone())
                         .map_err(|_| SCOPE)?;
-                    report::prepare(db,repo,&request,&report::Baseline {
+                    let baseline = report::Baseline {
                         pack:p.previous_pack.as_ref(),
                         capture:&p.capture_sha256,head:head.unwrap_or(&p.previous_version_sha256),
                         comment:p.previous_comment_sha256.as_deref().unwrap_or(""),
                         resources:&p.previous_resource_hashes,before:&before,
-                    })?
+                    };
+                    if matches!(step,report::Step::Prepare) {
+                        report::prepare(db,repo,&request,&baseline)?
+                    } else {
+                        need(self.can_stage(),SCOPE)?;
+                        report::stage(db,repo,&request,&baseline,step)?
+                    }
                 } else {
                     report::inspect(db,repo,&request)?
                 };

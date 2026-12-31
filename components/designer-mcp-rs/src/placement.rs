@@ -17,6 +17,8 @@ pub const VERIFY: &str = "verify_report_version";
 pub const PREPARE: &str = "prepare_repository_commit";
 pub const COMMIT: &str = "commit_repository";
 pub const OPERATION: &str = "operation_status";
+pub const LOCK: &str = "capture_repository_object";
+pub const SAVE: &str = "save_prepared_sources";
 const REQUIREMENTS: &str = "capture_requirements";
 pub const TOOLS: [&str; 2] = [PLAN, REQUIREMENTS];
 const PROFILE: &str = "REPORT_PLACEMENT_PROFILE_REJECTED";
@@ -27,6 +29,9 @@ const STALE: &str = "REPORT_PLACEMENT_UNKNOWN_OPERATION";
 const UNKNOWN: &str = "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN";
 
 pub fn tool(name: &str) -> Option<Tool> {
+    if matches!(name,LOCK | SAVE) {
+        return version::commit::staging::tool(name);
+    }
     if matches!(name, COMMIT | OPERATION) {
         return version::commit::tool(name);
     }
@@ -169,6 +174,7 @@ impl Package {
 }
 
 struct Plan {
+    checked: bool,
     preparation: Option<Value>,
     request: Request,
     id: String,
@@ -250,7 +256,7 @@ impl Reader {
                 let (plan, fingerprint, parent) = self.inspect(&request)?;
                 if slot.is_none() {
                     let id = format!("{:032x}", windows::core::GUID::new().map_err(|_| PROFILE)?.to_u128());
-                    *slot = Some(Plan { request, id, fingerprint: fingerprint.clone(), parent, preparation: None });
+                    *slot = Some(Plan { request, id, fingerprint: fingerprint.clone(), parent, preparation: None, checked:false });
                 }
                 let stored = slot.as_ref().ok_or(STALE)?;
                 need(stored.fingerprint == fingerprint, DRIFT)?;
@@ -258,10 +264,11 @@ impl Reader {
                     "plan":plan,"diagnosticCode":null,"message":null}))
             }
             REQUIREMENTS => {
-                let stored = slot.as_ref().ok_or(STALE)?;
+                let stored = slot.as_mut().ok_or(STALE)?;
                 need(args == json!({"operationId":stored.id}), STALE)?;
                 let (_, fingerprint, parent) = self.inspect(&stored.request)?;
                 need(fingerprint == stored.fingerprint && parent == stored.parent, DRIFT)?;
+                stored.checked = true;
                 Ok(json!({"operationId":stored.id,"ready":true,"diagnosticCode":null,
                     "planName":"report-placement-plan","fingerprint":fingerprint,
                     "repositoryObjects":[parent],"initialStatus":"unverified",
@@ -270,6 +277,9 @@ impl Reader {
                     "acceptedEvidence":[],"requiredPermission":"capture","nextAction":"verify_repository_owner",
                     "deployBlockedWhileUnknown":true,"localOnly":true,"captureAuthorized":false,
                     "commitAuthorized":false}))
+            }
+            OPERATION | LOCK | SAVE if self.can_stage() => {
+                self.history.as_ref().ok_or(SCOPE)?.stage_action(self,slot.as_ref(),name,args)
             }
             OPERATION | COMMIT => {
                 let history = self.history.as_ref().ok_or(SCOPE)?;
@@ -312,7 +322,11 @@ impl Reader {
     }
 
     pub fn has_history(&self) -> bool {
-        self.history.is_some()
+        self.history.is_some() && !self.can_stage()
+    }
+
+    pub fn can_stage(&self) -> bool {
+        self.history.as_ref().is_some_and(version::Binding::can_stage)
     }
 
     pub fn can_prepare(&self) -> bool {
@@ -335,7 +349,11 @@ impl Reader {
         if self.can_commit() {
             tools.extend([COMMIT,OPERATION]);
         }
-        json!({"tools":tools,"localOnly":true,"durable":false,"repository":self.has_history(),
+        if self.can_stage() {
+            tools.extend([LOCK,SAVE,OPERATION]);
+        }
+        json!({"tools":tools,"localOnly":true,"durable":false,"repository":self.history.is_some(),
+            "durableStagingJournal":self.can_stage(),
             "durableCommitJournal":self.can_commit(),
             "closeUnknown":held,"automaticRetry":false})
     }
@@ -358,7 +376,7 @@ impl Reader {
     pub fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
         self.checked(name, args).map_err(|code| json!({
             "writeAuthorized":false,
-            "state":if matches!(code, UNKNOWN | version::commit::UNCERTAIN) { "NeedsReview" } else { "Failed" },"code":code,
+            "state":if matches!(code, UNKNOWN | version::commit::UNCERTAIN | "REPORT_STAGE_UNKNOWN") { "NeedsReview" } else { "Failed" },"code":code,
             "diagnosticCode":code,"ready":false,"fingerprint":null,"plan":null,"automaticRetry":false,
             "captureAuthorized":false,"commitAuthorized":false}))
     }

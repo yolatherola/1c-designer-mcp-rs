@@ -110,6 +110,59 @@ impl Drop for Case {
 }
 
 #[test]
+fn report_stage_incomplete_capture_and_save_survive_restart() {
+    let c = Case::new(false);
+    let id = "2".repeat(32);
+    let dir = c.dir.join("report-acceptance").join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    let owner = json!({"kind":"artificial-filedb","id":id,"pid":1,"nonce":"1".repeat(64)});
+    let bytes = serde_json::to_vec(&owner).unwrap();
+    fs::write(dir.join("owner.json"),&bytes).unwrap();
+    let mut profile = c.prepare();
+    let report = "11000000-0000-0000-0000-000000000002";
+    let op = "8".repeat(32);
+    profile["history"] = json!({
+        "root":dir,"ownerSha256":hash(&bytes),"databaseId":[1,2],"repositoryId":[1,3],
+        "rootUuid":"11000000-0000-0000-0000-000000000001","version":3,
+        "actorSha256":"a".repeat(64),"peerSha256":"b".repeat(64),
+        "commentSha256":hash(b"Synthetic placement"),"planFingerprint":"d".repeat(64),
+        "staging":{"baseline":{"previousVersionSha256":"1".repeat(64),"previousCommentSha256":"2".repeat(64),
+            "captureSha256":"3".repeat(64),"previousResourceHashes":{
+                (report):"4".repeat(64),(format!("{report}.0")):"5".repeat(64)}},
+        "captureId":op,"saveId":"9".repeat(32),"allowRoot":false,"allowCapture":true,"allowSave":true,
+            "platformExe":"unavailable","ownerBirth":"e".repeat(16),"previousEvidenceSha256":"9".repeat(64)}
+    });
+    let mut m = Client::start(&mut c.launcher(profile.clone()));
+    let ops = [
+        ("capture_repository_object", "report-capture-v3", op),
+        ("save_prepared_sources", "report-save-v3", "9".repeat(32)),
+    ];
+    for (_, folder, id) in &ops {
+        let q = json!({"operationId":id});
+        assert_eq!(m.call("operation_status",q,false)["state"],"NotStarted");
+        fs::create_dir(dir.join(folder)).unwrap();
+    }
+    m.finish();
+    for marker in [false,true] {
+        let mut next = Client::start(&mut c.launcher(profile.clone()));
+        for (tool, folder, id) in &ops {
+            let slot = dir.join(folder);
+            if marker {
+                fs::write(slot.join("review.json"),"{}").unwrap();
+            }
+            for name in ["operation_status",*tool] {
+                let rejected = next.call(name,json!({"operationId":id}),true);
+                assert_eq!(rejected["code"],"REPORT_STAGE_UNKNOWN");
+                assert_eq!(rejected["state"],"NeedsReview");
+                assert_eq!(rejected["automaticRetry"],false);
+            }
+            assert_eq!(fs::read_dir(slot).unwrap().count(),usize::from(marker));
+        }
+        next.finish();
+    }
+}
+
+#[test]
 fn report_commit_incomplete_claim_is_never_relaunched() {
     let c = Case::new(false);
     let id = "2".repeat(32);

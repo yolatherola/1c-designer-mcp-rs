@@ -290,9 +290,8 @@ fn absent_members(
 }
 
 fn current_hashes<R: Read + Seek>(
-    s: &mut Source<R>, chosen: &[Member<'_>], q: &Request<'_>,
+    s: &mut Source<R>, chosen: &[Member<'_>], q: &Request<'_>, sealed: bool,
 ) -> Check<BTreeMap<String,String>> {
-    let pins = q.pins.ok_or("REPORT_RESOURCE_PINS_REQUIRED")?;
     let main = Resources::open(s,q.root)?.main;
     let report = chosen.first().and_then(|m| m.selector.strip_prefix("Report.")).ok_or(SCOPE)?;
     let mut verified = BTreeMap::new();
@@ -307,14 +306,76 @@ fn current_hashes<R: Read + Seek>(
             check_module(m,report,&data,q.hashes)?;
         }
     }
-    need(&verified == pins,"REPORT_RESOURCE_PIN_DRIFT")?;
+    if sealed {
+        need(&verified == q.pins.ok_or("REPORT_RESOURCE_PINS_REQUIRED")?,"REPORT_RESOURCE_PIN_DRIFT")?;
+    }
     Ok(verified)
+}
+
+#[derive(Clone,Copy)]
+pub(crate) enum Step<'a> {
+    Free,
+    Acquired,
+    Held(&'a str),
+    Loaded(&'a str),
+    Prepare,
+}
+
+fn transition(row: &[u8], target: &Target, actors: (Id,Id), pin: &str,
+    step: Step<'_>) -> Check<&'static str> {
+    match step {
+        Step::Free => {
+            let state = decode(row,target,actors)?;
+            need(state!="foreign","REPOSITORY_COMMIT_FOREIGN_CAPTURE")?;
+            need(state=="free","REPORT_ALREADY_CAPTURED")?;
+            stamped(row,state)?;
+            need(hash(row)==pin,"REPORT_CAPTURE_DRIFT")?;
+            Ok("free")
+        }
+        Step::Acquired => {
+            let state = decode(row,target,actors)?;
+            need(state=="owned","REPORT_CAPTURE_NOT_CONFIRMED")?;
+            stamped(row,state)?;
+            Ok("owned")
+        }
+        Step::Held(lock) | Step::Loaded(lock) => {
+            require_owner(row,target,actors,lock)?;
+            Ok("owned")
+        }
+        Step::Prepare => {
+            require_owner(row,target,actors,pin)?;
+            Ok("owned")
+        }
+    }
+}
+
+fn original<R: Read + Seek>(s:&mut Source<R>, chosen:&[Member<'_>], q:&Request<'_>,
+    expected:&BTreeMap<String,String>) -> Check<BTreeMap<String,String>> {
+    let main = Resources::open(s,q.root)?.main;
+    for member in chosen {
+        if member.revision == 1 {
+            let prefix = Config::name_prefix(member.uuid)?;
+            need(!main.names.iter().any(|(key,_)|key.starts_with(&prefix)), "REPORT_ALREADY_SAVED")?;
+        } else {
+            check_saved_names(&main.names,member.uuid,member.class!=CONFIG)?;
+        }
+    }
+    for (name,pin) in expected {
+        need(hash(&main.inflate(s,name,65536)?) == *pin,"REPORT_ORIGINAL_DRIFT")?;
+    }
+    Ok(expected.clone())
 }
 
 // This read never grants a write. A subsequent call starts again from the
 // held files and the original source fingerprint, including the capture row.
 pub(crate) fn prepare<R: Read + Seek>(
     db: &mut R, repo: &mut R, q: &Request<'_>, baseline: &Baseline<'_>,
+) -> Check<Value> {
+    stage(db,repo,q,baseline,Step::Prepare)
+}
+
+pub(crate) fn stage<R: Read + Seek>(
+    db: &mut R, repo: &mut R, q: &Request<'_>, baseline: &Baseline<'_>, step: Step<'_>,
 ) -> Check<Value> {
     let chosen = select(q)?;
     let parent = chosen.iter().find(|m| m.revision == 2).ok_or(SCOPE)?;
@@ -341,7 +402,7 @@ pub(crate) fn prepare<R: Read + Seek>(
     let record = table.read(&mut s,objects[index].1*66,66)?;
     let target = Target { object_uuid:parent.uuid.to_owned(),class_uuid:parent.class.to_owned(),
         version:1 };
-    require_owner(&record,&target,actors,baseline.capture)?;
+    let capture = transition(&record,&target,actors,baseline.capture,step)?;
 
     let mut latest = Vec::new();
     let mut parent_row = None;
@@ -378,7 +439,11 @@ pub(crate) fn prepare<R: Read + Seek>(
         files.push((path,packed));
     }
     need(&old == baseline.resources,"REPORT_PARENT_RESOURCE_DRIFT")?;
-    let current = current_hashes(&mut client,&chosen,q)?;
+    let current = match step {
+        Step::Prepare => current_hashes(&mut client,&chosen,q,true)?,
+        Step::Loaded(_) => current_hashes(&mut client,&chosen,q,false)?,
+        _ => original(&mut client,&chosen,q,&old)?,
+    };
     if let Some(pack) = baseline.pack {
         need(archive(q.objects,pack,address)? == packed,"EXTERNAL_CHANGED")?;
     }
@@ -387,7 +452,7 @@ pub(crate) fn prepare<R: Read + Seek>(
     }
     Ok(json!({
         "repositoryVersion":prior,"versionRecordSha256":head,"captureSha256":hash(&record),
-        "existingParent":parent.selector,"capture":"owned","newMembersAbsent":new_ids.len(),
+        "existingParent":parent.selector,"capture":capture,"newMembersAbsent":new_ids.len(),
         "previousResourceHashes":old,"savedResourceHashes":current,"moduleTextVerified":true,
         "commentSha256":q.comment,"actorSha256":q.actor,"exportedXmlCompared":false,
         "databaseRead":client.verify()?,"repositoryRead":s.verify()?
@@ -583,6 +648,37 @@ mod tests {
         assert!(read(&pack,&index,id,&[0;20]).is_err());
         assert!(read(&pack,&index,&"0".repeat(40),&wanted).is_err());
         assert!(read(&pack[..35],&index,id,&wanted).is_err());
+    }
+
+    #[test]
+    fn report_stage_checks_each_transition_against_the_right_row() {
+        let target = Target { object_uuid:PARENT.to_owned(),class_uuid:REPORT.to_owned(),version:1 };
+        let actors = (key(CHILD).unwrap(),key(OTHER).unwrap());
+        let mut row = [0;66];
+        row[1..17].copy_from_slice(&key(PARENT).unwrap());
+        row[17..33].copy_from_slice(&key(REPORT).unwrap());
+        row[33..39].copy_from_slice(&[16,0,0,0,0,16]);
+        let free = hash(&row);
+        let check = |data:&[u8],step| transition(data,&target,actors,&free,step);
+        assert_eq!(check(&row,Step::Free),Ok("free"));
+        assert!(check(&row,Step::Acquired).is_err());
+        row[39] = 1;
+        assert_eq!(check(&row,Step::Free),Err("REPORT_CAPTURE_DRIFT"));
+        row[39..42].fill(1);
+        row[42..58].copy_from_slice(&actors.1);
+        row[58..].copy_from_slice(&[1,32,38,1,1,0,0,0]);
+        for step in [Step::Free,Step::Acquired,Step::Held(&free),Step::Loaded(&free)] {
+            assert!(check(&row,step).is_err());
+        }
+        row[42..58].copy_from_slice(&actors.0);
+        let owned = hash(&row);
+        assert_eq!(check(&row,Step::Free),Err("REPORT_ALREADY_CAPTURED"));
+        for step in [Step::Acquired,Step::Held(&owned),Step::Loaded(&owned)] {
+            assert_eq!(check(&row,step),Ok("owned"));
+        }
+        row[65] = 1;
+        assert_eq!(check(&row,Step::Held(&owned)),Err("REPORT_CAPTURE_DRIFT"));
+        assert_eq!(check(&row,Step::Loaded(&owned)),Err("REPORT_CAPTURE_DRIFT"));
     }
 
     #[test]

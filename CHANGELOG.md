@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Захват и сохранение отчёта / Isolated report staging
+
+- На учебном стенде Rust отдельно захватывает существующего родителя и сохраняет выбранный пакет. Для помещения требуется отдельное разрешение. Тесты прерывания можно запустить без 1С.
+- Rust can capture the existing parent and save the selected package on an isolated 8.3.18.1208 x86 fixture. Commit requires a separate grant. Offline tests cover interrupted actions across restarts.
+
 ### Помещение учебного отчёта / Isolated report commit
 
 - [Отдельный профиль записи](components/designer-mcp-rs/README.md) для учебной FileDB 8.3.18.1208. Rust сверяет выбранные XML и BSL, запускает одно помещение и проверяет результат. Проверки без платформы доступны в обычном наборе тестов. Обе версии с настоящим Конфигуратором требуют отдельного стенда.

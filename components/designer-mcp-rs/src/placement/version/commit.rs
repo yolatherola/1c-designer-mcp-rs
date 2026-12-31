@@ -8,6 +8,7 @@ use crate::{
 };
 use std::fs::{self, File};
 mod native;
+pub(in crate::placement) mod staging;
 
 pub(in crate::placement) const UNCERTAIN: &str = "REPORT_COMMIT_UNKNOWN";
 const DENIED: &str = "REPORT_COMMIT_PERMISSION";
@@ -40,6 +41,7 @@ pub(in crate::placement) fn tool(name: &str) -> Option<Tool> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Authority {
+    saved_evidence_sha256: Option<String>,
     operation_id: String,
     previous_evidence_sha256: Option<String>,
     owner_birth: String,
@@ -189,6 +191,21 @@ impl Binding {
         let source = plan.ok_or(STALE)?;
         let prepared = source.preparation.as_ref().ok_or(STALE)?;
         grant.authorize(prepared,&args)?;
+        let mut job = self.job(reader,source,prepared,grant,dir)?;
+        job.prior()?;
+        job.before(true)?;
+        fs::create_dir(&job.dir).map_err(|_| UNCERTAIN)?;
+        let result = job.execute();
+        if let Err(code) = result {
+            let _ = persist(&job.dir.join("review.json"),json!({"reason":code,
+                "operationId":grant.operation_id,"automaticRetry":false}));
+            return Err(UNCERTAIN);
+        }
+        self.outcome(reader,&job.dir).map_err(|_| UNCERTAIN)
+    }
+
+    fn job<'a>(&'a self,reader:&'a Reader,source:&'a Plan,prepared:&'a Value,
+        grant:&'a Authority,dir:PathBuf) -> Check<Job<'a>> {
         let mut guards = Vec::new();
         for path in [&self.root, &self.root.join("database"), &self.root.join("repository"),
                      reader.path.parent().ok_or(PROFILE)?] {
@@ -206,18 +223,8 @@ impl Binding {
         let ticket = std::env::var("DESIGNER_REPORT_FIXTURE_TICKET").map_err(|_| OWNER)?;
         need(hex(&ticket,15) && owner["nonce"] == sha256(ticket.as_bytes()), OWNER)?;
         self.validate()?;
-        let mut job = Job { b:self, reader, source, prepared, live, ticket, grant, dir,
-            guards, journal:Hashes::new(), head:None };
-        job.prior()?;
-        job.before(true)?;
-        fs::create_dir(&job.dir).map_err(|_| UNCERTAIN)?;
-        let result = job.execute();
-        if let Err(code) = result {
-            let _ = persist(&job.dir.join("review.json"),json!({"reason":code,
-                "operationId":grant.operation_id,"automaticRetry":false}));
-            return Err(UNCERTAIN);
-        }
-        self.outcome(reader,&job.dir).map_err(|_| UNCERTAIN)
+        Ok(Job { b:self, reader, source, prepared, live, ticket, grant, dir,
+            guards, journal:Hashes::new(), head:None })
     }
 }
 
@@ -238,6 +245,9 @@ struct Job<'a> {
 impl Job<'_> {
     fn prior(&self) -> Check<()> {
         self.live.verify()?;
+        if self.grant.allow_commit {
+            self.staging_receipt()?;
+        }
         if let Some(pin) = &self.grant.previous_evidence_sha256 {
             let folder = self.b.slot(2);
             let receipt = read(&folder.join("verified.json"))?;
@@ -313,13 +323,18 @@ impl Job<'_> {
             directories:self.reader.saved.directories.clone() }
     }
 
-    fn execute(&mut self) -> Check<()> {
+    fn initialize(&mut self) -> Check<()> {
         self.guards.push(guard_dir(&self.dir)?);
         for name in ["temp","local","roaming","snapshot"] {
             let dir = self.dir.join(name);
             fs::create_dir(&dir).map_err(|_| UNCERTAIN)?;
             self.guards.push(guard_dir(&dir)?);
         }
+        Ok(())
+    }
+
+    fn execute(&mut self) -> Check<()> {
+        self.initialize()?;
         self.note("intent.json",json!({"operationId":self.grant.operation_id,"automaticRetry":false,
             "profileSha256":self.reader.pin,"preparation":self.prepared,
             "rootPermission":self.grant.allow_root,"repositoryCommitPermission":true}))?;
@@ -366,7 +381,7 @@ mod tests {
     use super::*;
     #[test]
     fn report_commit_binds_both_permissions_and_preparation() {
-        let grant = Authority { operation_id:"a".repeat(32),owner_birth:"b".repeat(16),
+        let grant = Authority { saved_evidence_sha256:None,operation_id:"a".repeat(32),owner_birth:"b".repeat(16),
             allow_commit:true, allow_root:true, previous_evidence_sha256:None,platform_exe:PathBuf::new() };
         let plan = json!({"planId":"c".repeat(32),"fingerprint":"c".repeat(64),"rootPermission":true});
         let args = json!({"planId":plan["planId"],"fingerprint":plan["fingerprint"],

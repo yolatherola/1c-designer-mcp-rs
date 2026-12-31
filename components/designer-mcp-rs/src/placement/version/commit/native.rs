@@ -7,7 +7,7 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Phase { Registration, Snapshot, Put, Compare }
+pub(super) enum Phase { Registration, Snapshot, Put, Compare, Capture, Load, Original }
 
 impl Phase {
     fn name(self) -> &'static str {
@@ -16,6 +16,9 @@ impl Phase {
             Self::Snapshot => "snapshot",
             Self::Put => "put",
             Self::Compare => "compare",
+            Self::Original => "original",
+            Self::Capture => "capture",
+            Self::Load => "load",
         }
     }
 }
@@ -73,6 +76,12 @@ impl Job<'_> {
             "/ConfigurationRepositoryN".into(),"FixtureOwner".into(),
             "/ConfigurationRepositoryP".into(),self.ticket.clone()];
         match phase {
+            Phase::Capture => args.extend(["/ConfigurationRepositoryLock".into(),
+                "-Objects".into(),file("parent.xml")?]),
+            Phase::Load => args.extend(["/LoadConfigFromFiles".into(),path(self.reader.saved.dir.clone())?,
+                "-ListFile".into(),file("metadata.txt")?]),
+            Phase::Original => args.extend(["/DumpConfigToFiles".into(),file("original")?,
+                "-Format".into(),"Hierarchical".into(),"-ListFile".into(),file("parent.txt")?]),
             Phase::Snapshot => args.extend(["/DumpConfigToFiles".into(),file("snapshot")?,
                 "-Format".into(),"Hierarchical".into(),"-ListFile".into(),file("selectors.txt")?]),
             Phase::Put => args.extend(["/ConfigurationRepositoryCommit".into(),"-Objects".into(),
@@ -105,7 +114,9 @@ impl Job<'_> {
         if phase == Phase::Put {
             self.snapshot().load()?;
         }
-        if phase == Phase::Compare {
+        if self.b.can_stage() {
+            self.stage_preflight(phase)?;
+        } else if phase == Phase::Compare {
             self.proof(false)?;
         } else {
             self.before(false)?;
