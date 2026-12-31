@@ -110,6 +110,56 @@ impl Drop for Case {
 }
 
 #[test]
+fn report_commit_incomplete_claim_is_never_relaunched() {
+    let c = Case::new(false);
+    let id = "2".repeat(32);
+    let dir = c.dir.join("report-acceptance").join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    let owner = json!({"kind":"artificial-filedb","id":id,"pid":1,"nonce":"1".repeat(64)});
+    let bytes = serde_json::to_vec(&owner).unwrap();
+    fs::write(dir.join("owner.json"),&bytes).unwrap();
+    let mut profile = c.prepare();
+    let report = "11000000-0000-0000-0000-000000000002";
+    let form = "11000000-0000-0000-0000-000000000003";
+    let op = "8".repeat(32);
+    profile["history"] = json!({
+        "root":dir,"ownerSha256":hash(&bytes),"databaseId":[1,2],"repositoryId":[1,3],
+        "rootUuid":"11000000-0000-0000-0000-000000000001","version":3,
+        "actorSha256":"a".repeat(64),"peerSha256":"b".repeat(64),
+        "commentSha256":hash(b"Synthetic placement"),"planFingerprint":"d".repeat(64),
+        "resourceHashes":{(report):"a".repeat(64),(format!("{report}.0")):"b".repeat(64),
+            (form):"c".repeat(64),(format!("{form}.0")):"d".repeat(64)},
+        "preparation":{"previousVersionSha256":"1".repeat(64),"previousCommentSha256":"2".repeat(64),
+            "captureSha256":"3".repeat(64),"previousResourceHashes":{
+                (report):"4".repeat(64),(format!("{report}.0")):"5".repeat(64)}},
+        "commit":{"operationId":op,"allowRoot":false,"allowCommit":true,
+            "platformExe":"unavailable","ownerBirth":"e".repeat(16),"previousEvidenceSha256":"9".repeat(64)}
+    });
+    let args = json!({"operationId":op});
+    let mut m = Client::start(&mut c.launcher(profile.clone()));
+    assert_eq!(m.call("operation_status",args.clone(),false)["state"],"NotStarted");
+    let slot = dir.join("report-commit-v3");
+    fs::create_dir(&slot).unwrap();
+    let submit = json!({"operationId":op,"planId":"f".repeat(32),"fingerprint":"f".repeat(64),
+        "confirmedRootPermission":false,"confirmedRepositoryCommitPermission":true});
+    for name in ["operation_status","commit_repository"] {
+        let q = if name=="operation_status" { args.clone() } else { submit.clone() };
+        let denied = m.call(name,q,true);
+        assert_eq!(denied["state"],"NeedsReview");
+        assert_eq!(denied["code"],"REPORT_COMMIT_UNKNOWN");
+        assert_eq!(denied["automaticRetry"],false);
+    }
+    m.finish();
+    assert_eq!(fs::read_dir(&slot).unwrap().count(),0);
+    fs::write(slot.join("put-intent.json"),"{}").unwrap();
+    let mut second = Client::start(&mut c.launcher(profile));
+    assert_eq!(second.call("operation_status",args,true)["state"],"NeedsReview");
+    assert_eq!(second.call("commit_repository",submit,true)["state"],"NeedsReview");
+    second.finish();
+    assert_eq!(fs::read_dir(slot).unwrap().count(),1);
+}
+
+#[test]
 fn placement_prepare_requires_explicit_pins_and_process_local_source() {
     let c = Case::new(false);
     let id = "2".repeat(32);

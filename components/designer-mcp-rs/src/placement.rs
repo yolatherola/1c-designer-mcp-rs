@@ -1,5 +1,4 @@
-//! Offline placement plans for explicitly pinned before/saved packages.
-//! Only an explicit history binding enables read-only verification of a lab version.
+//! Offline plans by default. Only a separate, pinned lab grant enables one commit.
 mod xml;
 mod version;
 use crate::profile::{hex, local, pinned, review};
@@ -16,6 +15,8 @@ use std::sync::Mutex;
 pub const PLAN: &str = "plan_report_placement";
 pub const VERIFY: &str = "verify_report_version";
 pub const PREPARE: &str = "prepare_repository_commit";
+pub const COMMIT: &str = "commit_repository";
+pub const OPERATION: &str = "operation_status";
 const REQUIREMENTS: &str = "capture_requirements";
 pub const TOOLS: [&str; 2] = [PLAN, REQUIREMENTS];
 const PROFILE: &str = "REPORT_PLACEMENT_PROFILE_REJECTED";
@@ -26,6 +27,9 @@ const STALE: &str = "REPORT_PLACEMENT_UNKNOWN_OPERATION";
 const UNKNOWN: &str = "APPLIED_COMMON_MODULE_CLOSE_UNKNOWN";
 
 pub fn tool(name: &str) -> Option<Tool> {
+    if matches!(name, COMMIT | OPERATION) {
+        return version::commit::tool(name);
+    }
     let (key, message, schema) = match name {
         PREPARE => (PREPARE, "Recheck the sealed report, prior version, owner and saved lab resources. Process-local preparation only. No commit permission.",
             json!({"type":"object","additionalProperties":false,
@@ -165,6 +169,7 @@ impl Package {
 }
 
 struct Plan {
+    preparation: Option<Value>,
     request: Request,
     id: String,
     fingerprint: String,
@@ -245,7 +250,7 @@ impl Reader {
                 let (plan, fingerprint, parent) = self.inspect(&request)?;
                 if slot.is_none() {
                     let id = format!("{:032x}", windows::core::GUID::new().map_err(|_| PROFILE)?.to_u128());
-                    *slot = Some(Plan { request, id, fingerprint: fingerprint.clone(), parent });
+                    *slot = Some(Plan { request, id, fingerprint: fingerprint.clone(), parent, preparation: None });
                 }
                 let stored = slot.as_ref().ok_or(STALE)?;
                 need(stored.fingerprint == fingerprint, DRIFT)?;
@@ -265,6 +270,10 @@ impl Reader {
                     "acceptedEvidence":[],"requiredPermission":"capture","nextAction":"verify_repository_owner",
                     "deployBlockedWhileUnknown":true,"localOnly":true,"captureAuthorized":false,
                     "commitAuthorized":false}))
+            }
+            OPERATION | COMMIT => {
+                let history = self.history.as_ref().ok_or(SCOPE)?;
+                history.action(self,slot.as_ref(),name,args)
             }
             VERIFY | PREPARE => {
                 let history = self.history.as_ref().ok_or(SCOPE)?;
@@ -287,7 +296,12 @@ impl Reader {
                     need(check()? == plan, DRIFT)
                 })?;
                 if prepare {
-                    return prepared(stored,&plan,out,&self.pin);
+                    let mut answer = prepared(stored,&plan,out,&self.pin)?;
+                    if self.can_commit() {
+                        answer["operationId"] = history.action_id()?;
+                        slot.as_mut().ok_or(STALE)?.preparation = Some(answer["plan"].clone());
+                    }
+                    return Ok(answer);
                 }
                 out["operationId"] = json!(stored.id);
                 out["fingerprint"] = json!(stored.fingerprint);
@@ -305,6 +319,10 @@ impl Reader {
         self.history.as_ref().is_some_and(version::Binding::can_prepare)
     }
 
+    pub fn can_commit(&self) -> bool {
+        self.history.as_ref().is_some_and(version::Binding::can_commit)
+    }
+
     pub fn status(&self) -> Value {
         let held = self.state.try_lock().map(|s| s.close_unknown).unwrap_or(true);
         let mut tools = TOOLS.to_vec();
@@ -314,13 +332,17 @@ impl Reader {
         if self.can_prepare() {
             tools.push(PREPARE);
         }
+        if self.can_commit() {
+            tools.extend([COMMIT,OPERATION]);
+        }
         json!({"tools":tools,"localOnly":true,"durable":false,"repository":self.has_history(),
+            "durableCommitJournal":self.can_commit(),
             "closeUnknown":held,"automaticRetry":false})
     }
 
     fn checked(&self, name: &str, args: Value) -> Check<Value> {
         let mut state = self.state.try_lock().map_err(|_| "REPORT_PLACEMENT_BUSY")?;
-        need(!state.close_unknown, UNKNOWN)?;
+        need(!state.close_unknown || name == OPERATION, UNKNOWN)?;
         let result = self.execute(&mut state.plan, name, args);
         if let Err(code) = result {
             if !matches!(code, STALE | ROOT | SCOPE) {
@@ -336,7 +358,7 @@ impl Reader {
     pub fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
         self.checked(name, args).map_err(|code| json!({
             "writeAuthorized":false,
-            "state":if code == UNKNOWN { "NeedsReview" } else { "Failed" },"code":code,
+            "state":if matches!(code, UNKNOWN | version::commit::UNCERTAIN) { "NeedsReview" } else { "Failed" },"code":code,
             "diagnosticCode":code,"ready":false,"fingerprint":null,"plan":null,"automaticRetry":false,
             "captureAuthorized":false,"commitAuthorized":false}))
     }

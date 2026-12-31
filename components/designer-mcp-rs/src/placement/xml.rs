@@ -113,6 +113,14 @@ fn compare(before: &Document, saved: &Document, owner: &str, registration: &str,
     same(before.root(), saved.root(), &skip_before, &skip_saved, 0)
 }
 
+pub(super) fn configuration(files: &Files) -> Check<String> {
+    let doc = document(files, "Configuration.xml")?;
+    let cfg = object(&doc, "Configuration")?;
+    let label = text(one(one(cfg, "Properties")?, "Name")?)?;
+    need(name(label), SCOPE)?;
+    Ok(label.to_owned())
+}
+
 pub(super) fn inspect(before: &Files, saved: &Files, selectors: &[String], root: bool) -> Check<(String, Hashes)> {
     let report = selectors.iter().filter_map(|s| s.strip_prefix("Report."))
         .find(|s| name(s)).ok_or(SCOPE)?;

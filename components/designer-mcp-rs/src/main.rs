@@ -386,7 +386,8 @@ impl ServerHandler for Server {
             return platform::tool(name);
         }
         if let Some(ReadProfile::Placement(reader)) = &self.profile && name != STATUS {
-            if name == placement::VERIFY && !reader.has_history()
+            if matches!(name, placement::COMMIT | placement::OPERATION) && !reader.can_commit()
+                || name == placement::VERIFY && !reader.has_history()
                 || name == placement::PREPARE && !reader.can_prepare() {
                 return None;
             }
@@ -463,7 +464,7 @@ impl ServerHandler for Server {
                 .chain(layout::TOOLS)
                 .chain(template::TOOLS)
                 .chain(placement::TOOLS)
-                .chain([placement::VERIFY, placement::PREPARE])
+                .chain([placement::VERIFY, placement::PREPARE, placement::COMMIT])
                 .chain(saved::TOOLS)
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)

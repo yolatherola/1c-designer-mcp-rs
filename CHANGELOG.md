@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Помещение учебного отчёта / Isolated report commit
+
+- [Отдельный профиль записи](components/designer-mcp-rs/README.md) для учебной FileDB 8.3.18.1208. Rust сверяет выбранные XML и BSL, запускает одно помещение и проверяет результат. Проверки без платформы доступны в обычном наборе тестов. Обе версии с настоящим Конфигуратором требуют отдельного стенда.
+- An explicit lab grant enables `commit_repository` for two synthetic report cases. Use `operation_status` after a disconnect. An incomplete claim blocks another launch. Default and preparation-only profiles cannot write.
+
 ### Подготовка помещения отчёта / Report commit preparation
 
 - [Как подготовить локальный план](components/designer-mcp-rs/README.md) для отчёта с двумя макетами или для новой управляемой формы. Rust сверяет захват, предыдущую версию, новые UUID и содержимое сохранённых ресурсов.

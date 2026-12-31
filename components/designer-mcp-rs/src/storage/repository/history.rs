@@ -241,7 +241,43 @@ fn external<R: Read + Seek>(s: &mut Source<R>, scope: &Scope) -> Check<Value> {
     )
 }
 
-fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_hash: &str) -> Check<String> {
+// A scoped comparison can materialize the initially absent snapshot on this
+// exercise. Only accept that transition immediately after our successful
+// comparison. The caller retains the full new row hash for subsequent reads.
+fn comparison_transition(row: &[u8], original: &str) -> Check<()> {
+    const DRIFT: &str = "REPORT_HEAD_DRIFT";
+    need(row.len() == 604, DRIFT)?;
+    if hash(row) == original {
+        return Ok(());
+    }
+    need(row[566] == 1 && row[567..583] != [0;16] && row[583] == 1,DRIFT)?;
+    let mut before = row.to_vec();
+    before[567..588].fill(0);
+    need(hash(&before) == original, DRIFT)
+}
+
+#[test]
+fn comparison_only_accepts_first_materialization_inside_exact_version() {
+    let mut row = vec![0;604];
+    row[566] = 1;
+    let prior = hash(&row);
+    comparison_transition(&row,&prior).unwrap();
+    row[567] = 5;
+    assert!(comparison_transition(&row,&prior).is_err());
+    row[583] = 1;
+    comparison_transition(&row,&prior).unwrap();
+    let cached = hash(&row);
+    row[584] ^= 1;
+    assert!(comparison_transition(&row,&cached).is_err());
+    for i in [0,7,23,30,38,42,557,562,566,588,603] {
+        let mut drift = row.clone();
+        drift[i] ^= 1;
+        assert!(comparison_transition(&drift,&prior).is_err());
+    }
+}
+
+fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_hash: &str,
+    compared: Option<&str>) -> Check<String> {
     let [rows, blobs, index] = table(
         s,
         "VERSIONS",
@@ -301,6 +337,9 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_has
                 "REPOSITORY_COMMENT",
             )?;
         }
+        if v == max && let Some(original) = compared {
+            comparison_transition(&raw,original)?;
+        }
         proofs.push(hash(&raw));
     }
     Ok(proofs.pop().ok_or("REPOSITORY_HEAD")?)
@@ -309,7 +348,7 @@ pub(crate) fn inspect<R: Read + Seek>(file: &mut R, max: u64, scope: &Scope) -> 
     need(matches!(max, 1 | 2), "REPOSITORY_HEAD")?;
     let mut source = Source::new(file)?;
     let s = &mut source;
-    let version_hash = version(s, max, scope.actor, &hash(scope.comment.as_bytes()))?;
+    let version_hash = version(s, max, scope.actor, &hash(scope.comment.as_bytes()),None)?;
     let (data, primary, actual) = members(s, max, if max == 2 {
         vec![key(scope.module)?]
     } else {

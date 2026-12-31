@@ -10,6 +10,7 @@ const FORM: &str = "a3b368c0-29e2-11d6-a3c7-0050bae0a776";
 const SCOPE: &str = "REPORT_HISTORY_SCOPE";
 
 pub(crate) struct Request<'a> {
+    pub compared: Option<&'a str>,
     pub objects: &'a Path,
     pub hashes: &'a BTreeMap<String, String>,
     pub pins: Option<&'a BTreeMap<String, String>>,
@@ -326,8 +327,8 @@ pub(crate) fn prepare<R: Read + Seek>(
     let actors = principal(&mut s,depot,key(q.root)?,bound,q.actor,None,Some(q.peer),true)?;
     need(hash(&actors.1) == q.peer,"REPOSITORY_PEER")?;
     let prior = q.version - 1;
-    let head = version(&mut s,prior,q.actor,baseline.comment)?;
-    need(head == baseline.head,"REPORT_HEAD_DRIFT")?;
+    let head = version(&mut s,prior,q.actor,baseline.comment,q.compared)?;
+    need(head == baseline.head || q.compared == Some(baseline.head),"REPORT_HEAD_DRIFT")?;
     let (table,objects) = object_index(&mut s)?;
     let mut seen = BTreeSet::new();
     need(table.len == (objects.len()+1)*66 && objects.iter().all(|(_,n)|
@@ -403,7 +404,7 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
     let (depot, bound) = linked(&mut client)?;
     let actors = principal(s, depot, key(q.root)?, bound, q.actor, None, Some(q.peer), true)?;
     need(hash(&actors.1) == q.peer, "REPOSITORY_PEER")?;
-    let head = version(s, q.version, q.actor, q.comment)?;
+    let head = version(s, q.version, q.actor, q.comment,q.compared)?;
     let expected = chosen.iter().map(|m| key(m.uuid)).collect::<Check<Vec<_>>>()?;
     let (data, primary, current) = members(s, q.version, expected)?;
     let mut resources = Resources::open(&mut client,q.root)?;
@@ -472,7 +473,7 @@ mod tests {
     fn check(list: &[(&str,&str)], v: u64) -> Check<()> {
         let ids = list.iter().map(|(n,id)| (n.to_string(),id.to_string())).collect();
         select(&Request { members:&ids, version:v, root:ROOT, actor:"", peer:"", comment:"",
-            objects:Path::new(""), hashes:&BTreeMap::new(), pins:None })?;
+            objects:Path::new(""), hashes:&BTreeMap::new(), pins:None, compared:None })?;
         Ok(())
     }
 

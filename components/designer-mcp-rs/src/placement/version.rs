@@ -11,6 +11,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
 const AUTHORITY: &str = "REPORT_HISTORY_PROFILE";
+pub(super) mod commit;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -27,6 +28,7 @@ pub(super) struct Binding {
     #[serde(default, deserialize_with = "resource_scope")]
     resource_hashes: Option<Hashes>,
     preparation: Option<Preparation>,
+    commit: Option<commit::Authority>,
     version: u64,
 }
 
@@ -73,6 +75,10 @@ fn report_history_only_omission_enables_unpinned_comparison() {
 }
 
 impl Binding {
+    pub(super) fn can_commit(&self) -> bool {
+        self.commit.is_some()
+    }
+
     pub(super) fn can_prepare(&self) -> bool {
         self.preparation.is_some()
     }
@@ -104,6 +110,9 @@ impl Binding {
                     None => self.version == 2,
                 }, AUTHORITY)?;
         }
+        if let Some(permission) = &self.commit {
+            permission.validate(self)?;
+        }
         local(&self.root)?;
         let bytes = pinned(&self.root.join("owner.json"), &self.owner_sha256, 4096)?;
         let owner: Value = serde_json::from_slice(&bytes).map_err(|_| AUTHORITY)?;
@@ -117,6 +126,13 @@ impl Binding {
 
     pub(super) fn verify(
         &self, plan: &Value, fingerprint: &str, prepare: bool, recheck: impl FnOnce() -> Check<()>,
+    ) -> Check<Value> {
+        self.verify_pinned(plan,fingerprint,prepare,None,None,recheck)
+    }
+
+    fn verify_pinned(
+        &self, plan: &Value, fingerprint: &str, prepare: bool,
+        head: Option<&str>, compared: Option<&str>, recheck: impl FnOnce() -> Check<()>,
     ) -> Check<Value> {
         self.validate()?;
         need(self.plan_fingerprint == fingerprint
@@ -135,6 +151,7 @@ impl Binding {
             with_held(open("repository/1cv8ddb.1CD")?, |repo| {
                 need(database_id(repo)? == self.repository_id, "REPOSITORY_STORAGE_FILE")?;
                 let request = report::Request {
+                    compared,
                     objects: &self.root.join("repository/data/objects"), hashes: &hashes,
                     pins: self.resource_hashes.as_ref(),
                     version: self.version, members: &members, root: &self.root_uuid,
@@ -146,7 +163,7 @@ impl Binding {
                         .map_err(|_| SCOPE)?;
                     report::prepare(db,repo,&request,&report::Baseline {
                         pack:p.previous_pack.as_ref(),
-                        capture:&p.capture_sha256,head:&p.previous_version_sha256,
+                        capture:&p.capture_sha256,head:head.unwrap_or(&p.previous_version_sha256),
                         comment:p.previous_comment_sha256.as_deref().unwrap_or(""),
                         resources:&p.previous_resource_hashes,before:&before,
                     })?
