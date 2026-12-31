@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Индекс вызовов BSL / BSL caller index
+
+Контекст сохранённого текста и редактора использует индекс вызовов каждого модуля. В `saved_refresh_observed` можно выбрать до четырёх модулей по прежним хешам и ревизиям. Из чистого клона доступны тесты точечного обновления и ограничений поиска. Для проверки на сохранённой конфигурации нужен отдельный стенд.
+
+Saved and live context look up callers in a per-module reverse index. The optional `targets` argument of `saved_refresh_observed` pins up to four previous observations. Selective refresh and traversal limits have standalone tests. Reading a saved configuration requires a separate fixture.
+
 ### Пакеты BSL / BSL module bundles
 
 Режимы `--bsl-modules` и `--review-bsl-modules` готовят и проверяют локальные пакеты для общих модулей, модулей объектов, менеджеров и наборов записей. Из чистого клона можно проверить одиночные изменения и пакеты до 32 модулей. Подключение к базе и применение изменений остаются отдельными этапами.

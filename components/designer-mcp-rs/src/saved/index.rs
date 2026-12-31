@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 pub(super) struct Module {
     methods: Vec<Method>,
+    callers: incoming::Callers,
     sites_complete: bool,
 }
 struct Method {
@@ -277,7 +278,8 @@ pub(super) fn parse(text: &str) -> Check<Module> {
     if site_budget != 0 {
         incoming::annotate(&code, &mut methods);
     }
-    Ok(Module { methods, sites_complete: site_budget != 0 })
+    let callers = incoming::Callers::index(&mut methods, site_budget != 0);
+    Ok(Module { methods, callers, sites_complete: site_budget != 0 })
 }
 fn symbol(r: &Observation, m: &Method, scope: &Value, t: f64) -> Value {
     json!({"target":r.target(),"source_sha256":r.digest,"revision":r.revision,"scope":scope,

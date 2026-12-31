@@ -38,6 +38,39 @@ pub(super) struct Site {
     conflict: Option<&'static str>,
 }
 
+// Each module owns its own reverse index. Replacing an observation or
+// retiring a capture drops exactly its sites. Never cache resolved edges
+// across changes of scope, expiry or revision.
+pub(super) struct Callers(Vec<(usize, Site)>);
+
+impl Site {
+    fn key(&self) -> (&str, &str) {
+        (&self.receiver, &self.callee)
+    }
+}
+
+impl Callers {
+    pub(super) fn index(methods: &mut [Method], complete: bool) -> Self {
+        let mut rows = Vec::new();
+        for (i, method) in methods.iter_mut().enumerate() {
+            let sites = std::mem::take(&mut method.sites);
+            if complete {
+                rows.extend(sites.into_iter().map(|site| (i, site)));
+            }
+        }
+        // Stable sort preserves declaration and source order for a given key.
+        rows.sort_by(|a, b| a.1.key().cmp(&b.1.key()));
+        Self(rows)
+    }
+
+    fn matching(&self, receiver: &str, callee: &str) -> &[(usize, Site)] {
+        let key = (receiver, callee);
+        let start = self.0.partition_point(|(_, s)| s.key() < key);
+        let tail = &self.0[start..];
+        &tail[..tail.partition_point(|(_, s)| s.key() == key)]
+    }
+}
+
 // Stream through the already masked lines. Keep only the last four tokens.
 // A.B.C() must not match B.C(). Comments and newlines may split a call.
 pub(super) fn collect(code: &[String], begin: usize, end: usize, budget: &mut usize) -> Vec<Site> {
@@ -197,23 +230,20 @@ pub(in crate::saved) fn query<'a>(
         let source = json!({"object_uuid":other.id,"property_uuid":other.property,
             "source_sha256":other.digest,"revision":other.revision,"capture_id":capture});
         inputs.push(source.clone());
-        for method in &parsed.methods {
-            for site in &method.sites {
-                if site.receiver == qualifier && site.callee == name {
-                    count += 1;
-                    if name_matches && site.conflict.is_none() {
-                        candidates += 1;
-                    }
-                    if rows.len() < MAX_RESULTS {
-                        need(identifier(&method.name), "BSL_INCOMING_UNINDEXABLE")?;
-                        let mut row = json!({"source":source,"caller":method.name,
-                            "line":site.line,"declaration_line":method.start});
-                        if let Some(reason) = site.conflict {
-                            row["receiver_conflict"] = json!(reason);
-                        }
-                        rows.push(row);
-                    }
+        for (index, site) in parsed.callers.matching(&qualifier, &name) {
+            let method = &parsed.methods[*index];
+            count += 1;
+            if name_matches && site.conflict.is_none() {
+                candidates += 1;
+            }
+            if rows.len() < MAX_RESULTS {
+                need(identifier(&method.name), "BSL_INCOMING_UNINDEXABLE")?;
+                let mut row = json!({"source":source,"caller":method.name,
+                    "line":site.line,"declaration_line":method.start});
+                if let Some(reason) = site.conflict {
+                    row["receiver_conflict"] = json!(reason);
                 }
+                rows.push(row);
             }
         }
     }
@@ -290,40 +320,36 @@ fn graph(sources: &[Source<'_>], root: &Method, max_depth: u64, omitted: usize) 
             if i == target || !source.module.sites_complete {
                 continue;
             }
-            for caller in &source.module.methods {
-                for site in &caller.sites {
-                    if checks == MAX_CHECKS {
-                        cut = Some("site_budget");
-                        break 'walk;
-                    }
-                    checks += 1;
-                    if site.receiver != qualifier || site.callee != name {
-                        continue;
-                    }
-                    if site.conflict.is_some() {
-                        conflicts += 1;
-                        continue;
-                    }
-                    if edges.len() == MAX_RESULTS {
-                        cut = Some("edge_limit");
-                        break 'walk;
-                    }
-                    let key = (i, caller.start);
-                    let from = if let Some(&known) = seen.get(&key) {
-                        known
-                    } else {
-                        if queue.len() == MAX_NODES {
-                            cut = Some("node_limit");
-                            break 'walk;
-                        }
-                        need(identifier(&caller.name), "BSL_INCOMING_UNINDEXABLE")?;
-                        let idx = queue.len();
-                        queue.push((i, caller, depth + 1));
-                        seen.insert(key, idx);
-                        idx
-                    };
-                    edges.push(json!({"from":from,"to":to,"line":site.line}));
+            for (index, site) in source.module.callers.matching(&qualifier, &name) {
+                let caller = &source.module.methods[*index];
+                if checks == MAX_CHECKS {
+                    cut = Some("site_budget");
+                    break 'walk;
                 }
+                checks += 1;
+                if site.conflict.is_some() {
+                    conflicts += 1;
+                    continue;
+                }
+                if edges.len() == MAX_RESULTS {
+                    cut = Some("edge_limit");
+                    break 'walk;
+                }
+                let key = (i, caller.start);
+                let from = if let Some(&known) = seen.get(&key) {
+                    known
+                } else {
+                    if queue.len() == MAX_NODES {
+                        cut = Some("node_limit");
+                        break 'walk;
+                    }
+                    need(identifier(&caller.name), "BSL_INCOMING_UNINDEXABLE")?;
+                    let idx = queue.len();
+                    queue.push((i, caller, depth + 1));
+                    seen.insert(key, idx);
+                    idx
+                };
+                edges.push(json!({"from":from,"to":to,"line":site.line}));
             }
         }
     }
@@ -334,7 +360,7 @@ fn graph(sources: &[Source<'_>], root: &Method, max_depth: u64, omitted: usize) 
             "common_module":s.common,"method":method.name,"declaration_line":method.start,"depth":depth})
     }).collect();
     Ok(json!({"root":0,"nodes":nodes,"edges":edges,"direction":"caller_to_callee",
-        "max_depth":max_depth,"depth_limited":depth_limited,"limit":cut,
+        "max_depth":max_depth,"depth_limited":depth_limited,"limit":cut,"sites_checked":checks,
         "ambiguous_targets":ambiguous,"excluded_conflicts":conflicts,
         "omitted_modules":omitted,"target_sites_complete":sources[0].module.sites_complete,
         "configuration_wide":false,"global_resolution":"UNVERIFIED"}))

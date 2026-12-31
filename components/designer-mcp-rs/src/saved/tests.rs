@@ -1,4 +1,5 @@
 use super::*;
+mod incremental;
 
 #[test]
 fn all_bound_responses_carry_the_saved_gateway_restrictions() {
@@ -108,8 +109,11 @@ fn with_middle(text: &str) -> (Reader, Value) {
     build_fixture(text, true)
 }
 fn build_fixture(text: &str, middle: bool) -> (Reader, Value) {
+    sized_fixture(text, middle, 6)
+}
+fn sized_fixture(text: &str, middle: bool, count: u32) -> (Reader, Value) {
     let mut grants = json!({});
-    for n in 1..=6 {
+    for n in 1..=count {
         grants[id(n)] = json!({"kind":if n == 2 {"CommonModule"} else {"Document"},
             "wire":{"property_uuid":PROP}});
     }
@@ -524,7 +528,7 @@ fn incoming_graph_limits_nodes_and_edges_independently() {
 }
 
 #[test]
-fn incoming_graph_reports_a_partial_traversal_when_the_scan_budget_runs_out() {
+fn incoming_graph_skips_unrelated_sites_without_spending_the_budget() {
     let (mut r, b) = with_middle(EXPORTED);
     let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
     fake(&mut r).text = (0..12).map(|i|
@@ -538,6 +542,7 @@ fn incoming_graph_reports_a_partial_traversal_when_the_scan_budget_runs_out() {
     assert_eq!(out["incoming"]["truncated"], false);
     let g = &out["incoming"]["graph"];
     assert_eq!(g["edges"].as_array().unwrap().len(), 12);
-    assert_eq!(g["limit"], "site_budget");
+    assert_eq!(g["limit"], Value::Null);
+    assert_eq!(g["sites_checked"], 12);
     assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 3);
 }

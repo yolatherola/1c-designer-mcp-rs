@@ -9,6 +9,7 @@ use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, sync::Mutex};
 mod index;
+mod refresh;
 pub(crate) use index::incoming;
 #[cfg(test)]
 mod tests;
@@ -48,7 +49,7 @@ fn schema(name: &str) -> Option<(&'static str, Value)> {
         }
         SEARCH => "Search observed symbols only. No implicit source read.",
         CONTEXT => "Get direct calls. Optional incoming searches fresh observed modules for qualified calls to a unique common-module export. No new read or semantic resolution.",
-        REFRESH => "Refresh up to four stale observations in the selected binding.",
+        REFRESH => "Refresh up to four stale observations, or explicitly recheck one to four pinned observations in this binding.",
         CLOSE => "Retire only the exact saved binding, dropping all observations.",
         _ => return None,
     };
@@ -66,6 +67,9 @@ fn schema(name: &str) -> Option<(&'static str, Value)> {
                 json!({"type":"string","pattern":"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"});
             req.push(key);
         }
+    }
+    if name == REFRESH {
+        props["targets"] = refresh::schema();
     }
     if matches!(name, SLICE | SEARCH) {
         props["offset"] = json!({"type":"integer","minimum":0,"maximum":1048576,"default":0});
@@ -123,6 +127,7 @@ fn validate(name: &str, args: &Value) -> Check<()> {
             "expected_sha256" => v.is_null() || v.as_str().is_some_and(|s| hex(s, 64)),
             "binding_token" => v.as_str().is_some_and(|s| hex(s, 32)),
             "incoming" => incoming::valid(v),
+            "targets" => refresh::valid(v),
             "object_uuid" | "property_uuid" => v
                 .as_str()
                 .is_some_and(|s| uuid(s) && s == s.to_ascii_lowercase()),
@@ -471,6 +476,7 @@ impl Reader {
                 }
                 result
             }
+            REFRESH if a.get("targets").is_some() => self.refresh_selected(s, &a["targets"])?,
             REFRESH => {
                 let ids: Vec<_> = s
                     .records
