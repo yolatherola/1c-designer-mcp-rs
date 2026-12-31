@@ -238,15 +238,15 @@ pub(crate) struct LiveIndex {
 }
 impl LiveIndex {
     pub(crate) fn incoming<'a>(
-        &self, args: &Value, sources: impl Iterator<Item = (&'a Self, &'a Value)>,
+        &self, args: &Value, sources: impl Iterator<Item = (&'a Self, &'a Value, Option<&'a str>)>,
         granted: usize, at: f64, common_name: &str,
     ) -> Check<Value> {
         let mut candidates = Vec::new();
-        for (index, capture) in sources {
+        for (index, capture, name) in sources {
             need(index.scope["root_uuid"] == self.scope["root_uuid"]
                 && index.scope["container_token"] == self.scope["container_token"],
                 "BSL_INCOMING_SCOPE")?;
-            candidates.push((&index.observation, Some(capture)));
+            candidates.push((&index.observation, Some(capture), name));
         }
         incoming::query(args, &self.observation, candidates.into_iter(), granted, at, common_name)
     }
@@ -465,8 +465,8 @@ impl Reader {
                 if a.get("incoming").is_some() {
                     let common_name = self.common.get(id).ok_or("BSL_INCOMING_COMMON_REQUIRED")?;
                     let target = s.records.iter().find(|r| r.id == id).ok_or("BSL_INCOMING_STALE")?;
-                    let extra = incoming::query(a, target, s.records.iter().map(|r| (r, None)),
-                        self.properties.len(), t, common_name)?;
+                    let sources = s.records.iter().map(|r| (r, None, self.common.get(&r.id).map(String::as_str)));
+                    let extra = incoming::query(a, target, sources, self.properties.len(), t, common_name)?;
                     result["incoming"] = extra;
                 }
                 result

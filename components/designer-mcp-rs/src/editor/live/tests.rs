@@ -767,3 +767,56 @@ fn incoming_never_crosses_sessions_or_uses_an_expired_capture() {
     assert_eq!(out["incoming"]["omitted_modules"],1);
     assert!(bank.plan(CONTEXT,&args,&c,Some(SID),71.).is_err());
 }
+
+#[test]
+fn incoming_graph_rechecks_the_intermediate_snapshot_after_an_edit() {
+    let mid = "00000000-0000-0000-0000-000000000001";
+    let doc = "00000000-0000-0000-0000-000000000002";
+    let other = "00000000-0000-0000-0000-000000000003";
+    let leaf = "Функция Итог() Экспорт\n Возврат 1;\nКонецФункции";
+    let middle = "Функция Сумма() Экспорт\n Возврат Итоги.Итог();\nКонецФункции";
+    let print = "Процедура Печать()\n Свод.Сумма();\nКонецПроцедуры";
+    let shadow = "Процедура Итог()\n // Свод.Сумма();\n Текст = \"Итоги.Итог()\";\n Итог();\nКонецПроцедуры";
+    let changed = "Функция Сумма() Экспорт\n Возврат 0;\nКонецФункции";
+    let mut c = cfg("CommonModule", leaf);
+    for (id, kind, body) in [(mid, "CommonModule", middle), (doc, "Document", print),
+                              (other, "Document", shadow)] {
+        c.targets.insert(id.into(), cfg(kind, body).targets.remove(OBJ).unwrap());
+    }
+    let mut bank = Bank::default();
+    let goal = capture(&mut bank, &c, OBJ, leaf, 1);
+    let pivot = publish_bound(&mut bank, &c, mid, middle, 2, SID, Some("Свод".into())).unwrap();
+    let start = capture(&mut bank, &c, doc, print, 3);
+    capture(&mut bank, &c, other, shadow, 4);
+    let args = json!({"method_name":"Итог","source_domain":DOMAIN,"capture_id":goal["capture_id"],
+        "object_uuid":OBJ,"property_uuid":PROP,
+        "incoming":{"qualifier":"Итоги","expected_sha256":goal["source_sha256"],
+            "revision":goal["capture_version"],"max_depth":2}});
+    let read = |bank: &mut Bank, cfg: &Settings| {
+        let out = reply(bank, cfg, CONTEXT, args.clone());
+        assert_eq!(out["native_read_performed"], false);
+        out["incoming"]["graph"].clone()
+    };
+    let g = read(&mut bank, &c);
+    assert_eq!(g["edges"], json!([{"from":1,"to":0,"line":2},{"from":2,"to":1,"line":2}]));
+    assert_eq!(g["nodes"][1]["method"], "Сумма");
+    assert_eq!(g["nodes"][2]["method"], "Печать");
+    assert_eq!(g["omitted_modules"], 0);
+    for (node, item) in g["nodes"].as_array().unwrap().iter().zip([&goal, &pivot, &start]) {
+        assert_eq!(node["capture_id"], item["capture_id"]);
+        assert_eq!(node["revision"], item["capture_version"]);
+        assert_eq!(node["source_sha256"], item["source_sha256"]);
+    }
+    bank.mark_edited(mid);
+    let gap = read(&mut bank, &c);
+    assert_eq!(gap["omitted_modules"], 1);
+    assert_eq!(gap["edges"], json!([]));
+    c.targets.insert(mid.into(), cfg("CommonModule", changed).targets.remove(OBJ).unwrap());
+    publish_bound(&mut bank, &c, mid, changed, 5, SID, Some("Свод".into())).unwrap();
+    let after = read(&mut bank, &c);
+    assert_eq!(after["omitted_modules"], 0);
+    assert_eq!(after["edges"], json!([]));
+    assert_eq!(after["nodes"].as_array().unwrap().len(), 1);
+    bank.retire();
+    assert!(bank.plan(CONTEXT, &args, &c, Some(SID), 11.).is_err());
+}

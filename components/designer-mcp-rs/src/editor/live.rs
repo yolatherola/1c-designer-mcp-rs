@@ -291,7 +291,7 @@ impl Bank {
                 if self.edited.contains(e.meta["object_uuid"].as_str()?) {
                     return None;
                 }
-                e.index.as_ref().map(|index| (index, &e.meta["capture_id"]))
+                e.index.as_ref().map(|index| (index, &e.meta["capture_id"], e.common_name.as_deref()))
             });
             let extra = entry.index.as_ref().ok_or("LIVE_UNINDEXABLE")?
                 .incoming(a, sources, cfg.targets.len(), at, entry.common_name.as_deref().ok_or(BAD)?)?;

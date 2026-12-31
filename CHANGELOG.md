@@ -2,6 +2,11 @@
 
 ## 2027-01-01
 
+### Цепочки вызовов BSL / BSL caller graph
+
+- В `saved_get_context` и `live_get_context` доступен необязательный [обход вызывающих методов](components/designer-mcp-rs/README.md) через `incoming.max_depth` от 1 до 4. Только текущие снимки. У каждого узла есть ревизия. Проверки циклов, лимитов и устаревших данных запускаются без 1С через `incoming_graph_`.
+- Opt into a bounded caller graph over current snapshots with `incoming.max_depth` (1–4). Edges are lexical candidates. Responses identify source revisions, missing coverage and traversal limits. No extra reads or writes.
+
 ### План отчёта / Report placement planning
 
 - [Два локальных пакета](components/designer-mcp-rs/README.md) позволяют проверить новую форму отчёта или новый отчёт с двумя макетами. Сервер повторно сверяет состав по `operationId` в одном процессе. Захват и помещение не выполняются. В руководстве также указаны границы встроенного контекста BSL.

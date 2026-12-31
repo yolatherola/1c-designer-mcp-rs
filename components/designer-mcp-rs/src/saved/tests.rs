@@ -102,12 +102,22 @@ fn id(n: u32) -> String {
     format!("de900d1e-0000-4040-8d85-{n:012x}")
 }
 fn fixture(text: &str) -> (Reader, Value) {
+    build_fixture(text, false)
+}
+fn with_middle(text: &str) -> (Reader, Value) {
+    build_fixture(text, true)
+}
+fn build_fixture(text: &str, middle: bool) -> (Reader, Value) {
     let mut grants = json!({});
     for n in 1..=6 {
         grants[id(n)] = json!({"kind":if n == 2 {"CommonModule"} else {"Document"},
             "wire":{"property_uuid":PROP}});
     }
     grants[id(2)]["metadata_name"] = json!("Итоги");
+    if middle {
+        grants[id(3)]["kind"] = json!("CommonModule");
+        grants[id(3)]["metadata_name"] = json!("Свод");
+    }
     let r = Reader::new(
         Db::Fake(Fake {
             root: id(0),
@@ -411,4 +421,123 @@ fn incoming_bounds_returned_sites_but_counts_all_calls() {
     assert_eq!(out["incoming"]["metadata_candidates"], 70);
     assert_eq!(out["incoming"]["matches"].as_array().unwrap().len(), 64);
     assert_eq!(out["incoming"]["truncated"], true);
+}
+
+#[test]
+fn incoming_graph_closes_a_cycle_and_stops_at_the_requested_depth() {
+    let (mut r, b) = with_middle("Функция Итог() Экспорт\n Возврат Свод.Сумма();\nКонецФункции");
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    fake(&mut r).text = "Функция Сумма() Экспорт\n Возврат Итоги.Итог();\nКонецФункции".into();
+    let middle = r.call(OBSERVE, target(&b, 3)).unwrap();
+    fake(&mut r).text = "Процедура Печать()\n Свод.Сумма();\nКонецПроцедуры".into();
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    let mut args = incoming_args(&b, &goal);
+    let direct = r.call(CONTEXT, args.clone()).unwrap();
+    assert!(direct["incoming"].get("graph").is_none());
+    args["incoming"]["max_depth"] = json!(1);
+    let one = r.call(CONTEXT, args.clone()).unwrap();
+    let short = &one["incoming"]["graph"];
+    assert_eq!(short["depth_limited"], true);
+    assert_eq!(short["edges"], json!([{"from":1,"to":0,"line":2}]));
+    assert_eq!(short["nodes"][1]["source_sha256"], middle["source_sha256"]);
+    args["incoming"]["max_depth"] = json!(4);
+    let full = r.call(CONTEXT, args.clone()).unwrap();
+    let g = &full["incoming"]["graph"];
+    assert_eq!(g["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(g["nodes"][2]["object_uuid"], id(1));
+    assert_eq!(g["nodes"][2]["depth"], 2);
+    assert_eq!(g["nodes"][2]["method"], "Печать");
+    assert_eq!(g["nodes"][1]["revision"], middle["revision"]);
+    assert_eq!(g["edges"], json!([{"from":1,"to":0,"line":2},
+        {"from":0,"to":1,"line":2},{"from":2,"to":1,"line":2}]));
+    assert_eq!(g["depth_limited"], false);
+    assert_eq!(g["omitted_modules"], 3);
+    assert_eq!(g["configuration_wide"], false);
+    assert_eq!(g["global_resolution"], "UNVERIFIED");
+    assert_eq!(full["incoming"]["matches"], direct["incoming"]["matches"]);
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 3);
+    r.state.lock().unwrap().records[1].fresh_until = 0.;
+    let stale = r.call(CONTEXT, args).unwrap();
+    assert_eq!(stale["incoming"]["graph"]["edges"], json!([]));
+    assert_eq!(stale["incoming"]["graph"]["omitted_modules"], 4);
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn incoming_graph_does_not_follow_conflicts_or_duplicate_definitions() {
+    let (mut r, b) = with_middle(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    fake(&mut r).text = concat!("Процедура Сумма() Экспорт\n Итоги.Итог();\nКонецПроцедуры\n",
+        "Процедура СУММА() Экспорт\nКонецПроцедуры").into();
+    r.call(OBSERVE, target(&b, 3)).unwrap();
+    fake(&mut r).text = "Процедура Печать(Итоги)\n Итоги.Итог(); Свод.Сумма();\nКонецПроцедуры".into();
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    let mut args = incoming_args(&b, &goal);
+    args["incoming"]["max_depth"] = json!(3);
+    let out = r.call(CONTEXT, args).unwrap();
+    assert_eq!(out["incoming"]["total"], 2);
+    let g = &out["incoming"]["graph"];
+    assert_eq!(g["excluded_conflicts"], 1);
+    assert_eq!(g["ambiguous_targets"], 1);
+    assert_eq!(g["edges"], json!([{"from":1,"to":0,"line":2}]));
+}
+
+#[test]
+fn incoming_graph_requires_matching_name_and_bounded_integer() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    let mut args = incoming_args(&b, &goal);
+    for invalid in [json!(-1), json!(0), json!(5), json!(1.5), json!(null), json!("2"), json!(true)] {
+        args["incoming"]["max_depth"] = invalid;
+        assert!(r.call(CONTEXT, args.clone()).is_err());
+    }
+    args["incoming"]["max_depth"] = json!(2);
+    args["incoming"]["qualifier"] = json!("Подмена");
+    assert_eq!(r.call(CONTEXT, args.clone()).unwrap_err()["code"], "BSL_INCOMING_QUALIFIER_MISMATCH");
+    args["incoming"]["qualifier"] = json!("Итоги");
+    args["incoming"]["other"] = json!(true);
+    assert!(r.call(CONTEXT, args).is_err());
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn incoming_graph_limits_nodes_and_edges_independently() {
+    let (mut r, b) = fixture(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    let mut args = incoming_args(&b, &goal);
+    args["incoming"]["max_depth"] = json!(2);
+    fake(&mut r).text = (0..40).map(|i|
+        format!("Procedure Test{i}()\n Итоги.Итог();\nEndProcedure\n")).collect();
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    let out = r.call(CONTEXT, args.clone()).unwrap();
+    let g = &out["incoming"]["graph"];
+    assert_eq!(g["nodes"].as_array().unwrap().len(), 32);
+    assert_eq!(g["edges"].as_array().unwrap().len(), 31);
+    assert_eq!(g["limit"], "node_limit");
+    fake(&mut r).text = format!("Procedure Test()\n{}\nEndProcedure", "Итоги.Итог();\n".repeat(65));
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    let out = r.call(CONTEXT, args).unwrap();
+    let g = &out["incoming"]["graph"];
+    assert_eq!(g["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(g["edges"].as_array().unwrap().len(), 64);
+    assert_eq!(g["limit"], "edge_limit");
+}
+
+#[test]
+fn incoming_graph_reports_a_partial_traversal_when_the_scan_budget_runs_out() {
+    let (mut r, b) = with_middle(EXPORTED);
+    let goal = r.call(OBSERVE, target(&b, 2)).unwrap();
+    fake(&mut r).text = (0..12).map(|i|
+        format!("Procedure Run{i}() Export\n Итоги.Итог();\nEndProcedure\n")).collect();
+    r.call(OBSERVE, target(&b, 3)).unwrap();
+    fake(&mut r).text = format!("Procedure Noise()\n{}\nEndProcedure", "Other.X();\n".repeat(6000));
+    r.call(OBSERVE, target(&b, 1)).unwrap();
+    let mut args = incoming_args(&b, &goal);
+    args["incoming"]["max_depth"] = json!(2);
+    let out = r.call(CONTEXT, args).unwrap();
+    assert_eq!(out["incoming"]["truncated"], false);
+    let g = &out["incoming"]["graph"];
+    assert_eq!(g["edges"].as_array().unwrap().len(), 12);
+    assert_eq!(g["limit"], "site_budget");
+    assert_eq!(fake(&mut r).reads.load(Ordering::SeqCst), 3);
 }
