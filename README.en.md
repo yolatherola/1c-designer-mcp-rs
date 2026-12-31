@@ -4,6 +4,19 @@
 
 A local [Model Context Protocol](https://modelcontextprotocol.io/) server written in Rust for developers working with 1C:Enterprise. It speaks JSON-RPC over standard input and output.
 
+## Explore BSL context and XML templates offline
+
+With the corresponding profiles, `saved_search_symbols` and `saved_get_context` cover previously observed modules. For unsaved text, `live_get_editor_context` reports callers and callees within one editor snapshot. Ambiguous links stay unresolved. Configuration-wide indexing is still planned. Syntax checking requires an optional external analyzer.
+
+Run the following examples on Windows x64 without a 1C session. The first checks ambiguous names and bounded context. The second runs a [Rust client](components/designer-mcp-rs/tests/stdio/template_batch.rs) against temporary XML files.
+
+```powershell
+cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --locked bounded_context
+cargo test --manifest-path components/designer-mcp-rs/Cargo.toml --release --locked --test stdio template_batch::
+```
+
+`prepare_template_batch_change` checks 1–32 existing templates against two local snapshots. With `--template-batch` the default result stays in memory. An explicit profile output directory and unique change ID enable local creation of a new bundle. Use `--review-template-batch` with the same profile to verify a bundle after restart. Never retry a write with an unknown outcome. Neither mode writes to 1C.
+
 ## Start with a form in three commands
 
 Open PowerShell at the repository root on Windows x64 with stable Rust, Cargo and the matching linker installed. The first build needs access to the Rust package registry or a populated cache. No 1C installation, Python, .NET, Core.As, Snegopat or AI account is needed for this example.

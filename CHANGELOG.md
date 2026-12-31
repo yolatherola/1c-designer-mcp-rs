@@ -2,6 +2,11 @@
 
 ## 2026-12-31
 
+### Контекст BSL и пакеты макетов / BSL context and template batches
+
+- Добавлены проверка 1–32 существующих XML-макетов, сохранение локального пакета по явной настройке и независимая проверка после перезапуска. В README появились примеры уже доступного поиска по BSL и его ограничения.
+- Added offline XML template batches, opt-in local output and read-only review after restart. The README now demonstrates the scope of existing BSL context queries.
+
 ### Макеты отчётов / Report templates
 
 - Добавлена двухэтапная подготовка изменения существующего макета отчёта в памяти Rust MCP. Поддержаны табличные документы и схемы компоновки данных. [Примеры](components/designer-mcp-rs/tests/stdio/templates.rs) проверяют ошибки в XML, смену процесса и подмену исходников.

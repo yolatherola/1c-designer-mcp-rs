@@ -51,7 +51,7 @@ impl ReadProfile {
             Self::Saved(_) => saved::HEALTH,
             Self::Verified(_) => MODULE,
             Self::Layout(_) => layout::INSPECT,
-            Self::Template(_) => template::PREPARE,
+            Self::Template(reader) => reader.primary(),
             Self::Clients(_) => platform::RESOLVE,
             Self::Repository(_) => CAPTURE,
             Self::Prepared(p) if p.modules => MODULE,
@@ -272,9 +272,8 @@ impl Server {
             if let Some(ReadProfile::Layout(reader)) = &self.profile {
                 status["form_layout"] = reader.status();
             }
-            if matches!(self.profile, Some(ReadProfile::Template(_))) {
-                status["report_template"] = json!({"configured":true,"offline":true,
-                    "inMemoryOnly":true,"writeAuthorized":false});
+            if let Some(ReadProfile::Template(reader)) = &self.profile {
+                status[reader.status_key()] = reader.status();
             }
             if self.change().is_some() {
                 status["prepared_source_change"] = json!({"configured":true,"artificialFileDB":true,
@@ -374,8 +373,10 @@ impl ServerHandler for Server {
         if matches!(self.profile, Some(ReadProfile::Clients(_))) && name != STATUS {
             return platform::tool(name);
         }
-        if matches!(self.profile, Some(ReadProfile::Template(_))) && name != STATUS {
-            return template::tool(name);
+        if let Some(ReadProfile::Template(reader)) = &self.profile {
+            if name != STATUS {
+                return reader.tool(name);
+            }
         }
         if let Some(ReadProfile::Layout(reader)) = &self.profile {
             if name != STATUS {
@@ -575,7 +576,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(ReadProfile::Saved(Box::new(saved::Reader::open(&args)?))),
                 None,
             )
-        } else if args.first().is_some_and(|s| s == "--report-template") {
+        } else if args.first().is_some_and(|s| {
+            s == "--report-template" || s == "--xml-template"
+                || s == "--template-batch" || s == "--review-template-batch"
+        }) {
             (
                 Some(ReadProfile::Template(Box::new(template::Reader::open(&args)?))),
                 None,

@@ -51,12 +51,22 @@ fn identity<'a>(doc: &'a Document<'a>, kind: &'static str, id: &str, name: &str)
     Ok(object)
 }
 
-pub(super) fn metadata(parent: &[u8], descriptor: &[u8], p: &Profile, report: &str, name: &str) -> Check<()> {
+pub(super) fn metadata(parent: &[u8], descriptor: &[u8], p: &Profile, target: &super::batch::Target<'_>) -> Check<()> {
     let owner = parse(parent)?;
-    let root = identity(&owner, "Report", &p.parent_uuid, report)?;
+    let (root, kind) = if let Some(name) = target.owner {
+        (identity(&owner, target.kind, &p.parent_uuid, name)?, "Template")
+    } else {
+        let wrapper = owner.root_element();
+        need(wrapper.has_tag_name((MD, "MetaDataObject"))
+            && wrapper.children().filter(Node::is_element).count() == 1, ID)?;
+        let config = one(wrapper, "Configuration")?;
+        need(config.attribute("uuid") == Some(p.parent_uuid.as_str()), ID)?;
+        (config, "CommonTemplate")
+    };
+    let name = target.name;
     let mut found = false;
     let key = name.to_lowercase();
-    for child in children(one(root, "ChildObjects")?, "Template") {
+    for child in children(one(root, "ChildObjects")?, kind) {
         let value = text(child)?;
         if value.trim().to_lowercase() == key {
             need(!found && value == name, ID)?;
@@ -65,7 +75,7 @@ pub(super) fn metadata(parent: &[u8], descriptor: &[u8], p: &Profile, report: &s
     }
     need(found, ID)?;
     let desc = parse(descriptor)?;
-    let obj = identity(&desc, "Template", &p.uuid, name)?;
+    let obj = identity(&desc, kind, &p.uuid, name)?;
     need(text(one(one(obj, "Properties")?, "TemplateType")?)? == p.template_type, ID)
 }
 
