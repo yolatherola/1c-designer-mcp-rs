@@ -474,6 +474,58 @@ fn independent(c: &Case, files: &Files) -> Value {
 }
 
 #[test]
+fn get_report_is_separate_and_an_incomplete_get_survives_restart() {
+    let c = Case::new(false);
+    let id = "3".repeat(32);
+    let dir = c.dir.join("report-acceptance").join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    let owner = json!({"kind":"artificial-filedb","id":id,"pid":1,"nonce":"1".repeat(64)});
+    let bytes = serde_json::to_vec(&owner).unwrap();
+    fs::write(dir.join("owner.json"),&bytes).unwrap();
+    let mut profile = independent(&c,&snapshot(&c));
+    let op = "7".repeat(32);
+    let report = sample_uuid(2);
+    let form = sample_uuid(3);
+    profile["history"] = json!({
+        "root":dir,"ownerSha256":hash(&bytes),"databaseId":[1,2],"repositoryId":[1,3],
+        "peerDatabaseId":[1,4],"rootUuid":sample_uuid(1),"version":3,
+        "actorSha256":"a".repeat(64),"peerSha256":"b".repeat(64),
+        "commentSha256":hash(b"Synthetic placement"),"planFingerprint":"d".repeat(64),
+        "resourceHashes":{(report.clone()):"a".repeat(64),(format!("{report}.0")):"b".repeat(64),
+            (form.clone()):"c".repeat(64),(format!("{form}.0")):"d".repeat(64)},
+        "receive":{"operationId":op,"allowGet":true,"platformExe":"unavailable","ownerBirth":"e".repeat(16),
+            "previousEvidenceSha256":"1".repeat(64),"savedEvidenceSha256":"2".repeat(64),
+            "commitEvidenceSha256":"3".repeat(64),"peerTicketSha256":"4".repeat(64)}
+    });
+    let q = json!({"operationId":op});
+    let mut m = Client::start(&mut c.launcher(profile.clone()));
+    let list = m.rpc("tools/list",json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"]=="get_report_version" && t["annotations"]["destructiveHint"]==true));
+    for denied in ["commit_repository","capture_repository_object","save_prepared_sources"] {
+        assert!(tools.iter().all(|t| t["name"]!=denied));
+    }
+    assert_eq!(m.call("operation_status",q.clone(),false)["state"],"NotStarted");
+    m.finish();
+    let slot = dir.join("report-get-v3");
+    fs::create_dir(&slot).unwrap();
+    for marker in [false,true] {
+        if marker {
+            fs::write(slot.join("review.json"),"{}").unwrap();
+        }
+        let mut next = Client::start(&mut c.launcher(profile.clone()));
+        for name in ["operation_status","get_report_version"] {
+            let rejected = next.call(name,q.clone(),true);
+            assert_eq!(rejected["code"],"REPORT_GET_UNKNOWN");
+            assert_eq!(rejected["state"],"NeedsReview");
+            assert_eq!(rejected["automaticRetry"],false);
+        }
+        next.finish();
+        assert_eq!(fs::read_dir(&slot).unwrap().count(),usize::from(marker));
+    }
+}
+
+#[test]
 fn registered_parent_survives_stale_dump_index_and_excludes_root_and_templates() {
     let c = Case::new(false);
     let p = independent(&c,&snapshot(&c));

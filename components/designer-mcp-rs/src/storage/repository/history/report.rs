@@ -10,6 +10,7 @@ pub(crate) const FORM: &str = "a3b368c0-29e2-11d6-a3c7-0050bae0a776";
 const SCOPE: &str = "REPORT_HISTORY_SCOPE";
 
 pub(crate) struct Request<'a> {
+    pub paired: Option<&'a VerifiedPeer>,
     pub compared: Option<&'a str>,
     pub objects: &'a Path,
     pub hashes: &'a BTreeMap<String, String>,
@@ -20,6 +21,67 @@ pub(crate) struct Request<'a> {
     pub actor: &'a str,
     pub peer: &'a str,
     pub comment: &'a str,
+}
+
+// A peer is accepted only with an independent, exclusively held FileDB.
+// Its saved configuration must still match the exact version 2 receipt.
+pub(crate) struct VerifiedPeer {
+    depot: Id,
+    bound: Id,
+    pub read: Value,
+    pub marker: Option<String>,
+}
+
+pub(crate) fn verify_peer<R: Read + Seek>(
+    db: &mut R, root: &str, members: &BTreeMap<String,String>, mut pins: BTreeMap<String,String>,
+    updated: Option<&BTreeMap<String,String>>,
+) -> Check<VerifiedPeer> {
+    const ERROR: &str = "REPORT_PEER_BASELINE";
+    let mut s = Source::new(db)?;
+    let (depot,bound) = linked(&mut s)?;
+    let main = Config::table(&mut s,"CONFIGSAVE","BYNAMENO_CONFIGSAVE")?;
+    let applied = Config::open(&mut s)?;
+    for table in [&main,&applied] {
+        need(table.record(&mut s,"DynamicallyUpdated",false)?.is_none(),"CONFIG_DYNAMIC_UPDATE_UNSUPPORTED")?;
+    }
+    let report = members.iter().find(|(k,_)| k.split('.').count()==2).ok_or(SCOPE)?.1;
+    let form = members.iter().find(|(k,_)| k.split('.').count()==4).ok_or(SCOPE)?.1;
+    need(pins.len()==7 && pins.contains_key(root) && pins.contains_key(report)
+        && pins.contains_key(&format!("{report}.0")), ERROR)?;
+    let raw = main.inflate(&mut s,"root",256)?;
+    let marker = if let Some(new) = updated {
+        check_saved_names(&main.names,form,true)?;
+        need(new.len()==4 && [report,form].iter().all(|id|
+            new.contains_key(*id) && new.contains_key(&format!("{id}.0"))), ERROR)?;
+        pins.extend(new.clone());
+        need(pins.len()==9,ERROR)?;
+        Some(received_root(&raw,root)?)
+    } else {
+        let prefix = Config::name_prefix(form)?;
+        need(!main.names.iter().any(|(k,_)|k.starts_with(&prefix)), ERROR)?;
+        need(raw == format!("\u{feff}{{2,{root},}}").as_bytes(), "REPORT_SAVED_ROOT")?;
+        None
+    };
+    check_saved_names(&main.names,report,true)?;
+    for (name,pin) in &pins {
+        need(hash(&main.inflate(&mut s,name,65536)?) == *pin, ERROR)?;
+    }
+    Ok(VerifiedPeer {depot,bound,read:s.verify()?,marker})
+}
+
+fn clients<R: Read + Seek>(s:&mut Source<R>, q:&Request<'_>, depot:Id, bound:Id) -> Check<(Id,Id)> {
+    let root = key(q.root)?;
+    let actors = if let Some(peer) = q.paired {
+        need(q.version == 3 && peer.depot == depot && peer.bound != bound, "REPOSITORY_PEER")?;
+        let owner = principal(s,depot,root,bound,q.actor,Some("FixtureOwner"),None,true)?;
+        let other = principal(s,depot,root,peer.bound,q.peer,Some("FixturePeer"),None,true)?;
+        need(other == (owner.1,owner.0), "REPOSITORY_PEER")?;
+        owner
+    } else {
+        principal(s,depot,root,bound,q.actor,None,Some(q.peer),true)?
+    };
+    need(hash(&actors.1) == q.peer, "REPOSITORY_PEER")?;
+    Ok(actors)
 }
 
 struct Member<'a> {
@@ -624,8 +686,7 @@ pub(crate) fn stage<R: Read + Seek>(
     let mut client = Source::new(db)?;
     let mut s = Source::new(repo)?;
     let (depot,bound) = linked(&mut client)?;
-    let actors = principal(&mut s,depot,key(q.root)?,bound,q.actor,None,Some(q.peer),true)?;
-    need(hash(&actors.1) == q.peer,"REPOSITORY_PEER")?;
+    let actors = clients(&mut s,q,depot,bound)?;
     let prior = q.version - 1;
     let head = version(&mut s,prior,q.actor,baseline.comment,q.compared)?;
     need(head == baseline.head || q.compared == Some(baseline.head),"REPORT_HEAD_DRIFT")?;
@@ -716,8 +777,7 @@ pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>)
     let mut storage = Source::new(repo)?;
     let s = &mut storage;
     let (depot, bound) = linked(&mut client)?;
-    let actors = principal(s, depot, key(q.root)?, bound, q.actor, None, Some(q.peer), true)?;
-    need(hash(&actors.1) == q.peer, "REPOSITORY_PEER")?;
+    let actors = clients(s,q,depot,bound)?;
     let head = version(s, q.version, q.actor, q.comment,q.compared)?;
     let expected = chosen.iter().map(|m| key(m.uuid)).collect::<Check<Vec<_>>>()?;
     let (data, primary, current) = members(s, q.version, expected)?;
@@ -786,7 +846,7 @@ mod tests {
 
     fn check(list: &[(&str,&str)], v: u64) -> Check<()> {
         let ids = list.iter().map(|(n,id)| (n.to_string(),id.to_string())).collect();
-        select(&Request { members:&ids, version:v, root:ROOT, actor:"", peer:"", comment:"",
+        select(&Request { paired:None, members:&ids, version:v, root:ROOT, actor:"", peer:"", comment:"",
             objects:Path::new(""), hashes:&BTreeMap::new(), pins:None, compared:None })?;
         Ok(())
     }

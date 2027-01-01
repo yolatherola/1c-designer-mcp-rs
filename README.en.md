@@ -1,5 +1,7 @@
 # 1C Designer MCP for Windows x64
 
+The [two-client training workflow](components/designer-mcp-rs/README.md#получение-новой-формы-во-вторую-учебную-базу) supports `get_report_version` for a report and its new managed form. The server verifies both client bindings, version 3 and the five saved files. The root and templates are excluded from the update.
+
 [Русский](README.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
 A local [Model Context Protocol](https://modelcontextprotocol.io/) server written in Rust for developers working with 1C:Enterprise. It speaks JSON-RPC over standard input and output.

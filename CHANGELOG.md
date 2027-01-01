@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Получение формы отчёта / Receiving a report form
+
+- Добавлены проверка подключённой второй базы и отдельная команда `get_report_version` для получения отчёта и новой формы в учебном хранилище. При обрыве доступен журнал `operation_status`.
+- A separate grant enables a one-shot, nonrecursive update of the second training FileDB. An interrupted update keeps its journal across restarts.
+
 ### Проверка отчёта в FileDB / Report verification in a closed FileDB
 
 - Сверка перед захватом связывает исходные файлы с квитанцией помещения и сохранёнными ресурсами учебной FileDB. Повторная проверка перед сохранением требует подтверждённого владельца.

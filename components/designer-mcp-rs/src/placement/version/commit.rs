@@ -8,6 +8,7 @@ use crate::{
 };
 use std::fs::{self, File};
 mod native;
+pub(super) mod receive;
 pub(in crate::placement) mod staging;
 
 pub(in crate::placement) const UNCERTAIN: &str = "REPORT_COMMIT_UNKNOWN";
@@ -18,6 +19,17 @@ const COMMENT: &str = "Synthetic placement";
 
 pub(in crate::placement) fn tool(name: &str) -> Option<Tool> {
     let (key, message, schema) = match name {
+        GET => (GET, "Receive a committed report and new form in the second training FileDB once. No root or recursive update. Check operation_status on interruption.",
+            json!({"type":"object","additionalProperties":false,
+                "required":["operationId","sourcePlanOperationId","sourceFingerprint","version","commitReceipt","confirmedGetPermission"],
+                "properties":{
+                    "operationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+                    "sourcePlanOperationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+                    "sourceFingerprint":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "version":{"type":"integer","const":3},
+                    "commitReceipt":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "confirmedGetPermission":{"type":"boolean","const":true}
+                }})),
         COMMIT => (COMMIT, "Commit a prepared synthetic report once. Separate root and commit permissions. Inspect operation_status on any interruption.",
             json!({"type":"object","additionalProperties":false,
                 "required":["operationId","planId","fingerprint","confirmedRootPermission","confirmedRepositoryCommitPermission"],
@@ -28,13 +40,13 @@ pub(in crate::placement) fn tool(name: &str) -> Option<Tool> {
                     "confirmedRootPermission":{"type":"boolean"},
                     "confirmedRepositoryCommitPermission":{"type":"boolean","const":true}
                 }})),
-        OPERATION => (OPERATION, "Read the local report commit journal without launching 1C or resuming anything.",
+        OPERATION => (OPERATION, "Read the local report operation journal without launching 1C or resuming anything.",
             json!({"type":"object","additionalProperties":false,"required":["operationId"],
                 "properties":{"operationId":{"type":"string","pattern":"^[a-f0-9]{32}$"}}})),
         _ => return None,
     };
     Some(Tool::new(key,message,schema.as_object()?.clone()).with_annotations(
-        ToolAnnotations::new().read_only(key == OPERATION).destructive(key == COMMIT)
+        ToolAnnotations::new().read_only(key == OPERATION).destructive(key != OPERATION)
             .idempotent(key == OPERATION).open_world(false)))
 }
 
@@ -144,6 +156,19 @@ fn journal(dir: &Path, data: &Value, top: bool) -> Check<()> {
 }
 
 impl Binding {
+    pub(super) fn peer_baseline(&self) -> Check<Value> {
+        let pin = self.staging.as_ref().and_then(|g| g.previous_evidence_sha256.as_deref())
+            .or_else(|| self.commit.as_ref().and_then(|g| g.previous_evidence_sha256.as_deref()))
+            .or_else(|| self.receive.as_ref().map(|g| g.previous_evidence_sha256.as_str()))
+            .ok_or("REPORT_PEER_BASELINE")?;
+        let previous = self.previous_commit(pin)?;
+        let verified = &previous["verification"];
+        need(verified["members"]["Configuration"] == self.root_uuid
+            && verified["resourcePinsVerified"] == true && verified["savedResourcesCompared"] == true
+            && verified["authorAndCommentVerified"] == true, "REPORT_PEER_BASELINE")?;
+        Ok(verified.clone())
+    }
+
     fn previous_commit(&self,pin:&str)->Check<Value> {
         let folder=self.slot(2);
         let receipt=read(&folder.join("verified.json")).map_err(|_|UNCERTAIN)?;
@@ -249,6 +274,9 @@ impl Binding {
         for path in [&reader.path, &self.root.join("owner.json"), &grant.platform_exe] {
             guards.push(hold(path)?);
         }
+        if self.peer_database_id.is_some() {
+            guards.push(guard_dir(&self.root.join("peer"))?);
+        }
         freeze(&reader.before,&mut guards)?;
         freeze(&reader.saved,&mut guards)?;
         if let Some(source) = &reader.saved_parent {
@@ -283,7 +311,7 @@ struct Job<'a> {
 impl Job<'_> {
     fn prior(&self) -> Check<()> {
         self.live.verify()?;
-        if self.grant.allow_commit {
+        if self.grant.allow_commit || self.b.can_receive() {
             self.staging_receipt()?;
         }
         if let Some(pin) = &self.grant.previous_evidence_sha256 {

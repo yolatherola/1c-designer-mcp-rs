@@ -16,6 +16,7 @@ pub const PLAN: &str = "plan_report_placement";
 pub const VERIFY: &str = "verify_report_version";
 pub const PREPARE: &str = "prepare_repository_commit";
 pub const COMMIT: &str = "commit_repository";
+pub const GET: &str = "get_report_version";
 pub const OPERATION: &str = "operation_status";
 pub const LOCK: &str = "capture_repository_object";
 pub const SAVE: &str = "save_prepared_sources";
@@ -35,7 +36,7 @@ pub fn tool(name: &str) -> Option<Tool> {
     if matches!(name,LOCK | SAVE) {
         return version::commit::staging::tool(name);
     }
-    if matches!(name, COMMIT | OPERATION) {
+    if matches!(name, COMMIT | OPERATION | GET) {
         return version::commit::tool(name);
     }
     let (key, message, schema) = match name {
@@ -364,6 +365,9 @@ impl Reader {
                 stored.checked = true;
                 Ok(reply)
             }
+            OPERATION | GET if self.can_receive() => {
+                self.history.as_ref().ok_or(SCOPE)?.receive_action(self,slot.as_ref(),name,args)
+            }
             OPERATION | LOCK | SAVE if self.can_stage() => {
                 self.history.as_ref().ok_or(SCOPE)?.stage_action(self,slot.as_ref(),name,args)
             }
@@ -412,7 +416,11 @@ impl Reader {
     }
 
     pub fn has_history(&self) -> bool {
-        self.history.is_some() && !self.can_stage()
+        self.history.is_some() && !self.can_stage() && !self.can_receive()
+    }
+
+    pub fn can_receive(&self) -> bool {
+        self.history.as_ref().is_some_and(|b| b.can_receive())
     }
 
     pub fn can_stage(&self) -> bool {
@@ -445,6 +453,9 @@ impl Reader {
         if self.can_stage() {
             tools.extend([LOCK,SAVE,OPERATION]);
         }
+        if self.can_receive() {
+            tools.extend([GET,OPERATION]);
+        }
         json!({"tools":tools,"localOnly":true,"durable":false,"repository":self.history.is_some(),
             "durableStagingJournal":self.can_stage(),
             "durableCommitJournal":self.can_commit(),
@@ -469,7 +480,7 @@ impl Reader {
     pub fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
         self.checked(name, args).map_err(|code| json!({
             "writeAuthorized":false,
-            "state":if matches!(code, UNKNOWN | version::commit::UNCERTAIN | "REPORT_STAGE_UNKNOWN") { "NeedsReview" } else { "Failed" },"code":code,
+            "state":if matches!(code, UNKNOWN | version::commit::UNCERTAIN | "REPORT_STAGE_UNKNOWN" | "REPORT_GET_UNKNOWN") { "NeedsReview" } else { "Failed" },"code":code,
             "diagnosticCode":code,"ready":false,"fingerprint":null,"plan":null,"automaticRetry":false,
             "captureAuthorized":false,"commitAuthorized":false}))
     }

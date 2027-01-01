@@ -7,7 +7,7 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Phase { Registration, Snapshot, Put, Compare, Capture, Load, Original }
+pub(super) enum Phase { Registration, Snapshot, Put, Compare, Capture, Load, Original, Get }
 
 impl Phase {
     fn name(self) -> &'static str {
@@ -19,6 +19,7 @@ impl Phase {
             Self::Original => "original",
             Self::Capture => "capture",
             Self::Load => "load",
+            Self::Get => "get",
         }
     }
 }
@@ -71,11 +72,20 @@ impl Job<'_> {
     fn command(&self, phase: Phase) -> Check<Vec<String>> {
         let path = |p: PathBuf| p.to_str().map(str::to_owned).ok_or(SCOPE);
         let file = |name: &str| path(self.dir.join(name));
-        let mut args = vec!["DESIGNER".into(),"/F".into(),path(self.b.root.join("database"))?,
+        let (database,login) = if self.b.can_receive() {
+            need(matches!(phase,Phase::Get|Phase::Snapshot),SCOPE)?;
+            ("peer","FixturePeer")
+        } else {
+            need(phase!=Phase::Get,SCOPE)?;
+            ("database","FixtureOwner")
+        };
+        let mut args = vec!["DESIGNER".into(),"/F".into(),path(self.b.root.join(database))?,
             "/ConfigurationRepositoryF".into(),path(self.b.root.join("repository"))?,
-            "/ConfigurationRepositoryN".into(),"FixtureOwner".into(),
+            "/ConfigurationRepositoryN".into(),login.into(),
             "/ConfigurationRepositoryP".into(),self.ticket.clone()];
         match phase {
+            Phase::Get => args.extend(["/ConfigurationRepositoryUpdateCfg".into(),
+                "-Objects".into(),file("objects.xml")?,"-v".into(),"3".into()]),
             Phase::Capture => args.extend(["/ConfigurationRepositoryLock".into(),
                 "-Objects".into(),file("parent.xml")?]),
             Phase::Load => args.extend(["/LoadConfigFromFiles".into(),path(self.reader.saved.dir.clone())?,
@@ -114,7 +124,9 @@ impl Job<'_> {
         if phase == Phase::Put {
             self.snapshot().load()?;
         }
-        if self.b.can_stage() {
+        if self.b.can_receive() {
+            self.peer_proof(phase == Phase::Snapshot)?;
+        } else if self.b.can_stage() {
             self.stage_preflight(phase)?;
         } else if phase == Phase::Compare {
             self.proof(false)?;

@@ -470,7 +470,8 @@ impl ServerHandler for Server {
         if let Some(ReadProfile::Placement(reader)) = &self.profile && name != STATUS {
             if name == placement::COMMIT && !reader.can_commit()
                 || name == placement::RECONCILE && !reader.has_saved_parent()
-                || name == placement::OPERATION && !reader.can_commit() && !reader.can_stage()
+                || name == placement::GET && !reader.can_receive()
+                || name == placement::OPERATION && !reader.can_commit() && !reader.can_stage() && !reader.can_receive()
                 || matches!(name,placement::LOCK | placement::SAVE) && !reader.can_stage()
                 || name == placement::VERIFY && !reader.has_history()
                 || name == placement::PREPARE && !reader.can_prepare() {
@@ -576,7 +577,7 @@ impl ServerHandler for Server {
                 .chain(template::resources::TOOLS)
                 .chain(placement::TOOLS)
                 .chain(repository::head::TOOLS)
-                .chain([placement::VERIFY, placement::PREPARE, placement::COMMIT])
+                .chain([placement::VERIFY, placement::PREPARE, placement::COMMIT, placement::GET])
                 .chain(saved::TOOLS)
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)

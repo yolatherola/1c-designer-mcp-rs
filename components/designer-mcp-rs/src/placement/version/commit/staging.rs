@@ -97,6 +97,7 @@ fn receipt(b:&Binding,save:bool) -> Check<(Value,String)> {
     let raw=pinned(&folder.join("evidence.json"),pin,65536)?;
     let data:Value=serde_json::from_slice(&raw).map_err(|_|UNSET)?;
     need(data["ownerSha256"]==b.owner_sha256 && data["databaseId"]==json!(b.database_id)
+        && data["peerDatabaseId"]==json!(b.peer_database_id)
         && data["repositoryId"]==json!(b.repository_id) && data["version"]==b.version
         && data["action"]==if save {SAVE} else {LOCK}
         && data["capture"]=="owned" && data["automaticRetry"]==false
@@ -251,7 +252,7 @@ impl Job<'_> {
 
     fn observe_step(&self,step:Step<'_>)->Check<Value> {
         let plan=self.inspect()?;
-        self.b.observe(&plan,&self.source.fingerprint,Some(step),None,None,
+        self.b.observe(&plan,&self.source.fingerprint,Some(step),None,None,false,
             ||need(plan==self.inspect()?,DRIFT))
     }
 
@@ -356,6 +357,10 @@ impl Job<'_> {
         if let Some(source)=&self.reader.saved_parent {
             need(proof["registrationVerified"]==true,PRIOR)?;
             evidence["registeredParentHashes"]=json!(source.package.pins);
+        }
+        if let Some(id) = self.b.peer_database_id {
+            need(proof["peerBaselineVerified"] == true && proof["peerDatabaseId"] == json!(id), PRIOR)?;
+            evidence["peerDatabaseId"] = json!(id);
         }
         let digest=persist(&self.dir.join("evidence.json"),evidence)?;
         persist(&self.dir.join("verified.json"),json!({"evidenceSha256":digest}))?;
