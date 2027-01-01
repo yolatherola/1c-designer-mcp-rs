@@ -5,7 +5,7 @@ use crate::sha256;
 mod preflight;
 pub use preflight::{Expected, Preflight};
 mod session;
-pub use session::{Handoff, Session};
+pub use session::{Handoff, Restoration, Session};
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},

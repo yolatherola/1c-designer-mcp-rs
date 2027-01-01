@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Сверка закрытого сеанса / Closed session review
+
+Владелец учебного сеанса может проверить исходный допуск, квитанцию закрытия, возврат 13 модулей и результат проверки 30 сохранённых файлов через `Preflight::review_exit`. Тесты формата доступны в чистом клоне без 1С.
+
+The Windows client now binds the original approval to the closure receipt and the read-only server review. Full verification requires a closed lab session. No retry or save is authorized.
+
 ### Проверка команд управляемой формы / Managed form command inspection
 
 Для `inspect_form_layout` доступен параметр `check_commands`. Сервер связывает кнопку с командой, действием и объявлением процедуры в отдельно разрешённом модуле. На Windows проверку можно запустить без 1С. Для модуля нужны `moduleSha256` в профиле и `expected_module_sha256` в запросе. Проверка файлов не подтверждает работу с открытой формой 8.3.27.1859 x64.

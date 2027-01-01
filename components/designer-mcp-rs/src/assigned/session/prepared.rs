@@ -53,7 +53,7 @@ fn validate(control: &Value, db: &Value, records: &Value, approval: &str) -> Res
         Error::Record)
 }
 
-fn inputs(root: &Path, control: &Value, approval: &str) -> Result<(Vec<Record>, String, String)> {
+pub(super) fn inputs(root: &Path, control: &Value, approval: &str) -> Result<(Vec<Record>, String, String)> {
     let install = Record::pinned(&root.join("install.json"), field(control, "seal")?, 1 << 20)?;
     let data: Value = serde_json::from_slice(&install.bytes).map_err(|_| Error::Record)?;
     let stand = field(&data, "stand")?;

@@ -1,6 +1,8 @@
 //! Ordered supervision of a single, independently verified editor session.
 //! The caller owns the server, the local workspace and the helper factory.
 mod prepared;
+mod restoration;
+pub use restoration::Restoration;
 use super::{Broker, Error, Result, alive, birth, canonical, hex, require};
 use crate::sha256;
 use serde_json::{Value, json};

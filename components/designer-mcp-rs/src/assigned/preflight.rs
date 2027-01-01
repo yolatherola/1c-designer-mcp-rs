@@ -22,6 +22,10 @@ pub struct Expected<'a> {
 pub struct Preflight {
     approval: String,
     targets: Value,
+    pub(super) root: std::path::PathBuf,
+    pub(super) server: String,
+    pub(super) installation: String,
+    pub(super) prepared: String,
 }
 
 impl Preflight {
@@ -57,7 +61,11 @@ impl Preflight {
         let wanted = json!({"check":{"status":"checked","started":false,"targets":13,
             "saved_files":30,"command_digest":expected.command,"approval":approval},"targets":targets});
         require(line == wanted.to_string().as_bytes(), Error::Record)?;
-        Ok(Self { approval, targets: targets.clone() })
+        Ok(Self {
+            approval, targets: targets.clone(), root: expected.root.to_owned(),
+            server: pins.executable.to_owned(), installation: pins.installation.to_owned(),
+            prepared: pins.prepared.to_owned(),
+        })
     }
 
     pub fn approval(&self) -> &str {

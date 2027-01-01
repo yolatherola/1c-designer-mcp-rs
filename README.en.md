@@ -57,6 +57,8 @@ This mode keeps one preparation in memory. It never opens a database, checks out
 
 ## Experimental features
 
+The Windows owner can call `Preflight::review_exit` to match a closed training session to the original plan. Run `cargo test --locked --release --lib restoration` in the Rust component to check the format without 1C. A full review needs a previously closed 8.3.18.1208 x86 lab session, its independently retained receipt digest and the original trusted executable. A review never permits a retry.
+
 The [technical reference in Russian](components/designer-mcp-rs/README.md) covers saved module selection, editor snapshots, a single authorized in-memory change to a common module and a separate BSL syntax worker. These modes need extra components or test fixtures. The 1C platform, editor libraries, external transport, production credentials and private profiles are outside this repository.
 
 The target for 1C 8.3.27.1859 is **x64 only**. Local client file checks are available. Live reading and editing on that version are still unverified. Separate lab tests on 8.3.18.1208 x86 apply only to that environment. Keep experimental features on disposable synthetic data. Editing memory, saving, updating the database and committing to a repository are separate operations. If a write outcome is unknown, investigate before taking further action.
