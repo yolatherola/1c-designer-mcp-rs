@@ -35,11 +35,77 @@ fn success(rows:&[metadata::Entry],key:&str,pin:&str) -> Check<()> {
         && last.result.as_deref() == Some(pin),SCOPE)
 }
 
-fn terminal(result:&Value) -> Check<()> {
+pub(super) fn terminal(result:&Value) -> Check<()> {
     need(result["status"]=="applied" && result["configurationSaved"]==true
         && result["databaseApplied"]==true && result["resourcesClosed"]==true
         && result["platformStopped"]==true && result["sourceVerified"]==true
         && result["writeAuthorized"]==false && result["automaticRetry"]==false,SCOPE)
+}
+
+// The saved view and recovery must verify identical sources. Run the final
+// action only while both the database and its route index are still exclusive.
+pub(super) fn with_sources(route:&mut Route, request:Option<&str>, main:bool,
+    observed:&[(&str,&str)], history:impl Fn(&mut Route)->Check<Plan>,
+    finish:impl FnOnce(&mut Route,Value)->Check<Value>) -> Check<Value> {
+    let reader = route.reader;
+    let f = &reader.fixture;
+    let seed = &f.seed;
+    let ready = pin_json(&f.root.join(PREPARED),&reader.pin)?;
+    let assets = reader.saved_inputs(&ready)?;
+    let _folder = directory(&seed.dir.join("database"))?;
+    let plan = history(route)?;
+    let inputs = plan.inputs(f).map_err(|_|CHANGED)?;
+    let mut changes = BTreeMap::new();
+    for m in &plan.members {
+        let path = m.paths()?.body;
+        let body = inputs.bodies.get(&path).ok_or(SCOPE)?;
+        let target = seed.module_target(&m.uuid)?;
+        need(format!("{}.{}",target.kind,target.full) == m.object_name
+            && sha256(body) == m.candidate_sha256,SCOPE)?;
+        need(changes.insert(m.uuid.as_str(),(normalized(body)?,body)).is_none(),SCOPE)?;
+    }
+    let mut ids = changes.keys().copied().collect::<BTreeSet<_>>();
+    ids.extend(request);
+    ids.extend(observed.iter().map(|(id,_)| *id));
+    need(!ids.is_empty() && ids.len() <= 32,SCOPE)?;
+    assets.check(&f.root)?;
+    let file = database(&seed.dir.join("database/1Cv8.1CD"),route.db,true)?;
+    crate::profile::with_held(file,|file| {
+        let mut answer = Value::Null;
+        for id in ids {
+            let current = changes.get(id);
+            // Recheck both sides of the applied group. Unchanged modules
+            // retain the initial digest and are read only when requested.
+            for domain in [main,!main] {
+                if domain != main && current.is_none() { continue; }
+                let mut target = seed.module_target(id)?;
+                if let Some((digest,_)) = current {
+                    target.expected = digest;
+                }
+                let v = crate::storage::selected_source(file,id,PLATFORM,Some(target),Some(domain))?;
+                let raw = v["text"].as_str().ok_or(CHANGED)?.as_bytes();
+                need(v["main"] == domain,CHANGED)?;
+                if let Some((_,body)) = current {
+                    need(raw == body.as_slice(),CHANGED)?;
+                }
+                if domain == main {
+                    if let Some((_,prior)) = observed.iter().find(|(uid,_)| *uid==id) {
+                        need(sha256(raw) == *prior,CHANGED)?;
+                    }
+                    if request == Some(id) { answer = v; }
+                }
+            }
+        }
+        need(request.is_none() || !answer.is_null(),SCOPE)?;
+        // Keep the database exclusive until the last verification of the
+        // installation, package and journal. No locks survive a request.
+        assets.check(&f.root)?;
+        need(f.validate(&reader.pin)? == route.db,CHANGED)?;
+        let checked = history(route)?;
+        need(checked.inputs(f).map_err(|_|CHANGED)?.bodies == inputs.bodies,CHANGED)?;
+        need(database_id(file)? == route.db,CHANGED)?;
+        finish(route,answer)
+    })
 }
 
 impl Applied {
@@ -70,71 +136,10 @@ impl Applied {
         Ok(plan)
     }
 
-    fn inspect(&self, route:&mut Route, request:Option<&str>, main:bool,
-               observed:&[(&str,&str)]) -> Check<Value> {
-        let f = &self.reader.fixture;
-        let seed = &f.seed;
-        let ready = pin_json(&f.root.join(PREPARED),&self.reader.pin)?;
-        let assets = self.reader.saved_inputs(&ready)?;
-        let _folder = directory(&seed.dir.join("database"))?;
-        let plan = self.history(route)?;
-        let inputs = plan.inputs(f).map_err(|_|CHANGED)?;
-        let mut changes = BTreeMap::new();
-        for m in &plan.members {
-            let path = m.paths()?.body;
-            let body = inputs.bodies.get(&path).ok_or(SCOPE)?;
-            let target = seed.module_target(&m.uuid)?;
-            need(format!("{}.{}",target.kind,target.full) == m.object_name
-                && sha256(body) == m.candidate_sha256,SCOPE)?;
-            need(changes.insert(m.uuid.as_str(),(normalized(body)?,body)).is_none(),SCOPE)?;
-        }
-        let mut ids = changes.keys().copied().collect::<BTreeSet<_>>();
-        ids.extend(request);
-        ids.extend(observed.iter().map(|(id,_)| *id));
-        need(!ids.is_empty() && ids.len() <= 32,SCOPE)?;
-        assets.check(&f.root)?;
-        let file = database(&seed.dir.join("database/1Cv8.1CD"),route.db,true)?;
-        crate::profile::with_held(file,|file| {
-            let mut answer = Value::Null;
-            for id in ids {
-                let current = changes.get(id);
-                // Recheck both sides of the applied group. Unchanged modules
-                // retain the initial digest and are read only when requested.
-                for domain in [main,!main] {
-                    if domain != main && current.is_none() { continue; }
-                    let mut target = seed.module_target(id)?;
-                    if let Some((digest,_)) = current {
-                        target.expected = digest;
-                    }
-                    let v = crate::storage::selected_source(file,id,PLATFORM,Some(target),Some(domain))?;
-                    let raw = v["text"].as_str().ok_or(CHANGED)?.as_bytes();
-                    need(v["main"] == domain,CHANGED)?;
-                    if let Some((_,body)) = current {
-                        need(raw == body.as_slice(),CHANGED)?;
-                    }
-                    if domain == main {
-                        if let Some((_,prior)) = observed.iter().find(|(uid,_)| *uid==id) {
-                            need(sha256(raw) == *prior,CHANGED)?;
-                        }
-                        if request == Some(id) { answer = v; }
-                    }
-                }
-            }
-            need(request.is_none() || !answer.is_null(),SCOPE)?;
-            // Keep the database exclusive until the last verification of the
-            // installation, package and journal. No locks survive a request.
-            assets.check(&f.root)?;
-            need(f.validate(&self.reader.pin)? == route.db,CHANGED)?;
-            let checked = self.history(route)?;
-            need(checked.inputs(f).map_err(|_|CHANGED)?.bodies == inputs.bodies,CHANGED)?;
-            need(database_id(file)? == route.db,CHANGED)?;
-            Ok(answer)
-        })
-    }
-
     fn verified(&self, request:Option<&str>, main:bool, observed:&[(&str,&str)]) -> Check<Value> {
         let mut route = Route::open(&self.reader)?;
-        let result = self.inspect(&mut route,request,main,observed);
+        let result = with_sources(&mut route,request,main,observed,
+            |r| self.history(r),|_,answer|Ok(answer));
         crate::profile::with_held(route.index, |_|result)
     }
 

@@ -470,8 +470,13 @@ impl ServerHandler for Server {
             }
         }
         if self.change().is_some_and(|p| p.deployment()) && name != STATUS {
-            if name == change::deployment::APPLY && self.change().is_some_and(|p| p.deployment_apply()) {
-                return Some(change::deployment::application_tool());
+            if self.change().is_some_and(|p| p.deployment_apply()) {
+                if name == change::deployment::APPLY {
+                    return Some(change::deployment::application_tool());
+                }
+                if let Some(t) = change::deployment::recovery::tool(name) {
+                    return Some(t);
+                }
             }
             return change::deployment::tool(name);
         }
@@ -539,7 +544,8 @@ impl ServerHandler for Server {
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)
                 .chain(change::deployment::TOOLS)
-                .chain([change::deployment::APPLY])
+                .chain([change::deployment::APPLY, change::deployment::recovery::INSPECT,
+                    change::deployment::recovery::FINISH])
                 .chain([
                     actions::LOCK,
                     actions::RELEASE,

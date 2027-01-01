@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Сверка результата применения модулей / Module deployment recovery
+
+Команды `inspect_mixed_package_readback` и `reconcile_mixed_package_readback` проверяют завершённое применение модулей и восстанавливают недостающую запись индекса. Нужна отдельная учебная FileDB без хранилища. При неизвестном результате `databaseApplied` возвращает `null`.
+
+The isolated FileDB v2 profile can verify a completed module deployment and index an existing terminal receipt after an interruption. Partial evidence leaves the operation unresolved. An unknown database outcome is reported as `null`.
+
 ### Проверка своего сеанса / Owned session identity
 
 Добавлена команда `designer_session_identity` для запущенного сервером учебного Конфигуратора. Проверка не открывает сторонние процессы и не даёт разрешения на правку.

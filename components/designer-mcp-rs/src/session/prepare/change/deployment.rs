@@ -4,6 +4,7 @@
 //! Neither mode supports a repository.
 mod apply;
 mod applied;
+pub(crate) mod recovery;
 pub(crate) use applied::Applied;
 pub(crate) use apply::{APPLY, application_tool};
 use super::{held, metadata, hash, write_once};
@@ -350,6 +351,9 @@ impl Plan {
 }
 
 fn run(route: &mut Route, name: &str, a: &Value) -> Check<Value> {
+    if matches!(name, recovery::INSPECT | recovery::FINISH) {
+        return recovery::run(route,name,a);
+    }
     let profile = &route.reader.fixture.seed.install["moduleDeployment"];
     let members = parse_profile(profile)?;
     let allowed = enabled(profile);
@@ -408,11 +412,18 @@ pub(super) fn dispatch(reader: &Reader, name: &str, a: &Value) -> Result<Value,V
             "METADATA_ROUTE_BUSY" => "pending",
             c if environment::refused(c) => "refused",
             UNAVAILABLE => "unavailable",
+            recovery::FIRST|recovery::STOP|recovery::KEYS|
             ARGS|PROFILE|CONFLICT|INPUT|apply::DENIED|apply::DB|"SESSION_DATABASE_ACCESS" => "refused",
             _ => "needs-review",
         };
-        json!({"status":status,"code":code,"requestKey":a["requestKey"],"automaticRetry":false,
-            "writeAuthorized":false,"databaseApplied":false})
+        let mut response = json!({"status":status,"code":code,"requestKey":a["requestKey"],"automaticRetry":false,
+            "writeAuthorized":false,"databaseApplied":false});
+        if status != "refused" || matches!(name, recovery::INSPECT | recovery::FINISH) {
+            // A failed observation is not evidence that the database is unchanged.
+            response["databaseApplied"] = Value::Null;
+            response["resultKnown"] = json!(false);
+        }
+        response
     })?;
     if matches!(name, PREPARE | APPLY) && reply["status"] == "refused" { Err(reply) } else { Ok(reply) }
 }

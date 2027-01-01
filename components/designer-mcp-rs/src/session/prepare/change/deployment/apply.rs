@@ -284,13 +284,20 @@ impl<'a> Batch<'a> {
 
 pub(super) fn recorded(route:&Route,plan:&Plan,prepared:&Value,row:&metadata::Entry)
     -> Check<(Value,Value)> {
+    verify_receipt(route,plan,prepared,row,row.result.as_deref().ok_or(UNKNOWN)?)
+}
+
+// A completed but unindexed receipt is only a candidate. Reconstruct the
+// exact result from native evidence before the separate live source check.
+pub(super) fn verify_receipt(route:&Route,plan:&Plan,prepared:&Value,row:&metadata::Entry,pin:&str)
+    -> Check<(Value,Value)> {
     let root = route.base.join(&row.key);
     let _hold = directory(&root)?;
     let req = pin_json(&root.join("request.json"),&row.request)?;
     let a = &req["arguments"];
     need(key(a,&plan.members)? == row.key && req == route.request(a),UNKNOWN)?;
     bind(a,prepared)?;
-    let result = pin_json(&root.join("receipt.json"),row.result.as_deref().ok_or(UNKNOWN)?)?;
+    let result = pin_json(&root.join("receipt.json"),pin)?;
     let batch = Batch::new(plan,root,row.request.clone());
     need(batch.result(&route.reader.fixture,a,None)? == result,UNKNOWN)?;
     Ok((a.clone(),result))
