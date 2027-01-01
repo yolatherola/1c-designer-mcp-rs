@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка своего сеанса / Owned session identity
+
+Добавлена команда `designer_session_identity` для запущенного сервером учебного Конфигуратора. Проверка не открывает сторонние процессы и не даёт разрешения на правку.
+
+The owned FileDB editor can now report fresh session identity. An unresolved write or missing evidence prevents confirmation. The command does not attach to an editor or inspect unsaved text.
+
 ### Проверка окружения перед запуском / Platform launch checks
 
 Перед новой операцией с запуском 1С сервер проверяет системные папки Windows. В сообщении об ошибке указана переменная с недоступным путём. Для чтения сохранённых модулей и проверки статуса прежних операций запускать 1С не требуется.

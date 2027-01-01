@@ -57,6 +57,8 @@ This mode keeps one preparation in memory. It never opens a database, checks out
 
 ## Experimental features
 
+With `--owned-editor`, `designer_session_identity` checks the existing Designer process that this server started for an artificial FileDB. An optional process ID only filters that child. A match grants no write permission. Live verification requires a separate lab. The offline tests use the test runner itself.
+
 Before launching 1C, the Windows server checks the system, user profile, application data and temporary directories. If your client clears the environment, preserve valid local paths for `SYSTEMROOT`, `WINDIR`, `PROGRAMDATA`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`. A refusal such as `PLATFORM_ENV_TEMP` names the affected variable. No persistent PATH change is needed. A previous unknown operation still requires review.
 
 The Windows owner can call `Preflight::review_exit` to match a closed training session to the original plan. Run `cargo test --locked --release --lib restoration` in the Rust component to check the format without 1C. A full review needs a previously closed 8.3.18.1208 x86 lab session, its independently retained receipt digest and the original trusted executable. A review never permits a retry.

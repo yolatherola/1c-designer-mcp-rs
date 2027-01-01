@@ -1,6 +1,7 @@
 //! Live module operations for an explicitly bound artificial editor.
 //! The durable owner is the only writer. The server independently checks text,
 //! native receipts, exact permissions and that no Save or DB update occurred.
+pub(crate) mod identity;
 pub(crate) mod live;
 use crate::{
     journal::{Intent, Journal},

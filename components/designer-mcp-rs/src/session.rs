@@ -913,6 +913,14 @@ pub(crate) struct Active {
     intent: String,
     born: String,
 }
+fn identity_open(root: &Path, stand: &Path) -> Check<()> {
+    for name in ["normal-intent.json", "rust-close.json", "closed.json",
+        "rust-exit.json", "review.json", "prompt.intent"] {
+        no_file(&root.join(name))?;
+    }
+    no_file(&stand.join("review.json"))
+}
+
 impl Active {
     pub(crate) fn terminal_supported(&self) -> bool {
         self.scope.direct_stdio
@@ -1037,9 +1045,13 @@ impl Active {
         self.monitor.as_ref().ok_or("AUDIT_REQUIRED")?.head()
     }
     fn running(&self) -> Check<()> {
+        self.check_running(true)
+    }
+    fn check_running(&self, record_exit: bool) -> Check<()> {
         // SAFETY: query only our retained process handle. Never signal or kill.
         match unsafe { WaitForSingleObject(self.child.as_raw_handle(), 0) } {
             258 => {}
+            0 if !record_exit => return Err("SESSION_EXITED"),
             0 => {
                 let mut code = 0;
                 // SAFETY: this is the same signaled process handle retained above.
@@ -1063,10 +1075,19 @@ impl Active {
             .verify()
     }
     pub fn verify(&self, cfg: &Settings) -> Check<()> {
+        self.verify_binding(cfg, true)
+    }
+    pub(crate) fn verify_identity(&self, cfg: &Settings) -> Check<()> {
+        let open = || identity_open(&self.scope.config.root, &self.scope.dir);
+        open()?;
+        self.verify_binding(cfg, false)?;
+        open()
+    }
+    fn verify_binding(&self, cfg: &Settings, record_exit: bool) -> Check<()> {
         if let Some(client) = &self.client {
             client.verify()?;
         }
-        self.running()?;
+        self.check_running(record_exit)?;
         let root = &self.scope.config.root;
         need(
             cfg.pid == self.pid && cfg.birth == self.birth,
@@ -1084,7 +1105,7 @@ impl Active {
             .as_ref()
             .ok_or("AUDIT_REQUIRED")?
             .verify(&self.scope, self.pid)?;
-        self.running()
+        self.check_running(record_exit)
     }
     pub(crate) fn confirm_disconnect(&mut self) -> Check<()> {
         if self.client.is_some() {
@@ -1219,6 +1240,26 @@ pub(crate) fn start(path: &Path, pin: &str, direct: bool) -> Check<(PathBuf, Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn identity_rejects_shutdown_and_review_markers_without_modifying_them() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("identity-{:032x}", windows::core::GUID::new().unwrap().to_u128()));
+        fs::create_dir(&root).unwrap();
+        let stand = root.join("stand");
+        fs::create_dir(&stand).unwrap();
+        super::identity_open(&root,&stand).unwrap();
+        for marker in ["normal-intent.json","closed.json","review.json","rust-close.json",
+            "rust-exit.json","prompt.intent","stand/review.json"] {
+            let path = root.join(marker);
+            fs::write(&path, b"retained").unwrap();
+            assert_eq!(super::identity_open(&root,&stand),Err("EDITOR_PENDING"));
+            assert_eq!(fs::read(&path).unwrap(),b"retained");
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(stand).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     use super::*;
     #[test]
     fn published_signals_are_complete_and_do_not_replace_existing_files() {

@@ -155,6 +155,12 @@ impl Server {
     }
 
     fn call(&self, name: &str, a: Value) -> Result<Value, Value> {
+        if name == editor::identity::TOOL {
+            let editor = self.editor.as_ref().ok_or_else(|| json!({"code":"EDITOR_UNAVAILABLE"}))?;
+            return editor.try_lock()
+                .map_err(|_| json!({"code":"EDITOR_BUSY","automaticRetry":false}))?
+                .session_identity(&a);
+        }
         if name == runtime::TOOL {
             return self.identity.as_ref().ok_or("RUNTIME_IDENTITY_DISABLED")
                 .and_then(|identity| identity.report(&a))
@@ -412,6 +418,10 @@ impl ServerHandler for Server {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
+        if name == editor::identity::TOOL {
+            let editor = self.editor.as_ref()?.try_lock().ok()?;
+            return editor.identity_enabled().then(editor::identity::tool);
+        }
         if name == runtime::TOOL {
             return self.identity.as_ref().and_then(|_| tool(name));
         }
@@ -513,7 +523,7 @@ impl ServerHandler for Server {
         Ok(ListToolsResult::with_all_items(
             [STATUS, READ, MODULE, CAPTURE]
                 .into_iter()
-                .chain([runtime::TOOL])
+                .chain([runtime::TOOL, editor::identity::TOOL])
                 .chain(editor::TOOLS)
                 .chain(editor::live::TOOLS)
                 .chain([live_change::APPLY])

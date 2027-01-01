@@ -572,6 +572,19 @@ fn wrong_image_is_refused_before_any_profile() {
 }
 
 #[test]
+fn session_identity_never_falls_back_to_unbound_process_discovery() {
+    let mut c = Client::start(&mut command());
+    for args in [json!({}), json!({"process_id":std::process::id(),"nocache":true})] {
+        let reply = c.rpc("tools/call",json!({"name":"designer_session_identity","arguments":args}));
+        assert!(reply.get("error").is_some() && reply.get("result").is_none());
+    }
+    let status = c.call("designer_status", json!({}), false);
+    assert_eq!(status["existing_editor"]["configured"], false);
+    assert_eq!(status["native_owner_attached_by_status"], false);
+    c.finish();
+}
+
+#[test]
 fn no_profile_is_status_only() {
     let mut c = Client::start(&mut command());
     let list = c.rpc("tools/list", json!({}));

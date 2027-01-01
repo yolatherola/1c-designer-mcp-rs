@@ -441,6 +441,16 @@ impl Channel {
     pub fn managed(&self) -> bool {
         self.managed.is_some()
     }
+    // Both handles were verified at startup. Never open a PID from the request.
+    pub(crate) fn verify_identity(&self, cfg: &Settings) -> Check<()> {
+        let active = self.managed.as_ref().ok_or("SESSION_INACTIVE")?;
+        pinned(&self.path, &self.pin, MAX)?;
+        active.verify_identity(cfg)?;
+        self.editor.verify()?;
+        self.service.verify()?;
+        need(cfg.check()? == self.stage, "EDITOR_DRIFT")?;
+        self.editor.verify()
+    }
     pub(crate) fn live_identity(&self, cfg: &Settings) -> Check<(String, String, BTreeMap<String, String>)> {
         need(
             self.managed() && self.nonce.is_some(),
