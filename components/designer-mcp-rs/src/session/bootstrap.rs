@@ -59,7 +59,7 @@ fn unused(root: &Path) -> Check<()> {
 }
 
 impl Plan {
-    fn open(path: &Path, seal: &str, prepared: &OsString) -> Check<Self> {
+    fn open(path: &Path, seal: &str, prepared: &OsString, approval: bool) -> Check<Self> {
         let pin = prepared.to_str().ok_or("BOOTSTRAP_PIN")?;
         need(hex(pin, 64) && hex(seal, 64), "BOOTSTRAP_PIN")?;
         need(path.is_absolute(), "BOOTSTRAP_PATH")?;
@@ -93,19 +93,33 @@ impl Plan {
             "BOOTSTRAP_FIXTURE")?;
         let profile = json!({"root":root,"seal":seal,"prepared":pin,"owner":owner,
             "library":library,"targets":targets,"rust_coordinator":true});
-        let report = json!({"status":"checked","targets":13,"saved_files":files.len(),
+        let mut report = json!({"status":"checked","targets":13,"saved_files":files.len(),
             "command_digest":sha256(json!(Scope::args_for(&dir)?).to_string().as_bytes()),"started":false});
+        if approval {
+            // Only the preflight process sees this value. Never authorize a
+            // session with a digest supplied by the running editor or a grant.
+            let platform = runtime(root, &assets)?;
+            report["approval"] = json!(approval_pin(&profile, &guard, &receipt["db"],
+                &platform, &report["command_digest"]));
+        }
         Ok(Self { root: root.into(), exe, guard, profile, report })
     }
+}
+
+fn approval_pin(profile: &Value, guard: &str, db: &Value, platform: &Path, command: &Value) -> String {
+    let data = json!({"version":1,"profile":profile,"server":guard,
+        "db":db,"platform":platform,"command":command});
+    sha256(data.to_string().as_bytes())
 }
 
 pub(crate) fn check(args: &[OsString]) -> Check<Value> {
     let [cmd, path, tag, seal, other, prepared] = args else {
         return Err("BOOTSTRAP_ARGS");
     };
-    need(cmd == "--check-owned-bootstrap" && tag == "--sha256" && other == "--prepared",
+    let assigned = cmd == "--check-assigned-bootstrap";
+    need((assigned || cmd == "--check-owned-bootstrap") && tag == "--sha256" && other == "--prepared",
         "BOOTSTRAP_ARGS")?;
-    Ok(Plan::open(Path::new(path), seal.to_str().ok_or("BOOTSTRAP_PIN")?, prepared)?.report)
+    Ok(Plan::open(Path::new(path), seal.to_str().ok_or("BOOTSTRAP_PIN")?, prepared, assigned)?.report)
 }
 
 fn intent(guard: &str, seal: &str, prepared: &str) -> Check<Value> {
@@ -143,7 +157,7 @@ fn child_birth(child: &Child) -> Check<String> {
 
 pub(crate) fn start(path: &Path, seal: &str, prepared: &OsString,
     broker: Option<channels::Broker>) -> Check<Started> {
-    let Plan { root, exe, guard, mut profile, .. } = Plan::open(path, seal, prepared)?;
+    let Plan { root, exe, guard, mut profile, .. } = Plan::open(path, seal, prepared, false)?;
     let system = std::env::var_os("SystemRoot").ok_or("BOOTSTRAP_SYSTEM")?;
     let _image = lock(&exe, &guard)?;
     let marker = root.join(MARK);
@@ -212,6 +226,8 @@ mod tests {
         assert_eq!(check(&args), Err("BOOTSTRAP_PIN"));
         args[3] = "a".repeat(64).into();
         args[5] = "b".repeat(64).into();
+        assert_eq!(check(&args), Err("BOOTSTRAP_PATH"));
+        args[0] = "--check-assigned-bootstrap".into();
         assert_eq!(check(&args), Err("BOOTSTRAP_PATH"));
         args[4] = "--pid".into();
         assert_eq!(check(&args), Err("BOOTSTRAP_ARGS"));

@@ -1,5 +1,6 @@
 //! Ordered supervision of a single, independently verified editor session.
 //! The caller owns the server, the local workspace and the helper factory.
+mod prepared;
 use super::{Broker, Error, Result, alive, birth, canonical, hex, require};
 use crate::sha256;
 use serde_json::{Value, json};
@@ -110,6 +111,7 @@ pub struct Session<'a> {
     launch: String,
     session: String,
     editor: Value,
+    _inputs: Vec<Record>,
     confirmed: Vec<Handoff>,
     stopped: bool,
 }
@@ -141,7 +143,8 @@ impl<'a> Session<'a> {
                 v.as_str().is_some_and(|b| hex(b,16) && b != "0000000000000000")), Error::Record)?;
         let result = Self {
             broker, root: root.into(), launch: launch.into(), session: session.into(),
-            editor: json!({"pid":pid,"birth":live["birth"]}), confirmed: vec![], stopped: false,
+            editor: json!({"pid":pid,"birth":live["birth"]}), _inputs: vec![],
+            confirmed: vec![], stopped: false,
         };
         result.records()?;
         Ok(result)

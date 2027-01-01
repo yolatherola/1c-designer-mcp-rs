@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка перед запуском / Preflight approval
+
+На Windows x64 добавлены `--check-assigned-bootstrap` и `Session::bind_prepared`. Владелец заранее проверяет установку и состав учебного редактора. Клиент сверяет запуск и удерживает проверенные файлы до завершения сеанса. Из чистого клона доступны тесты на моделируемых данных и локальных файлах. Открытие настоящего редактора требует отдельного стенда 8.3.18.1208 x86. Проверка 8.3.27.1859 x64 остаётся отдельной задачей.
+
+The Windows client can bind an assigned session to a preflight result obtained before starting the editor. File and model tests run without 1C. A live session still needs the separately provisioned lab and its trusted helper.
+
 ### Подключения одного редактора / Single-editor session
 
 Библиотека Rust сверяет три последовательных подключения с проверенным сеансом редактора, разрешениями и квитанциями сервера. При ошибке серия останавливается. Тесты на Windows x64 используют локальные процессы. Настоящий редактор требует отдельного учебного стенда и внешнего помощника.
