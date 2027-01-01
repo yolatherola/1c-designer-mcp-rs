@@ -57,6 +57,8 @@ This mode keeps one preparation in memory. It never opens a database, checks out
 
 ## Experimental features
 
+Before launching 1C, the Windows server checks the system, user profile, application data and temporary directories. If your client clears the environment, preserve valid local paths for `SYSTEMROOT`, `WINDIR`, `PROGRAMDATA`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`. A refusal such as `PLATFORM_ENV_TEMP` names the affected variable. No persistent PATH change is needed. A previous unknown operation still requires review.
+
 The Windows owner can call `Preflight::review_exit` to match a closed training session to the original plan. Run `cargo test --locked --release --lib restoration` in the Rust component to check the format without 1C. A full review needs a previously closed 8.3.18.1208 x86 lab session, its independently retained receipt digest and the original trusted executable. A review never permits a retry.
 
 The [technical reference in Russian](components/designer-mcp-rs/README.md) covers saved module selection, editor snapshots, a single authorized in-memory change to a common module and a separate BSL syntax worker. These modes need extra components or test fixtures. The 1C platform, editor libraries, external transport, production credentials and private profiles are outside this repository.

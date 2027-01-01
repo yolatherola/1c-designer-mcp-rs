@@ -170,6 +170,7 @@ impl Binding {
         let mut job=self.job(reader,source,&context,&auth,dir)?;
         job.prior()?;
         job.stage_preflight(Phase::Original)?;
+        crate::session::environment::check_private()?;
         fs::create_dir(&job.dir).map_err(|_|UNSET)?;
         if let Err(code)=job.stage_run(save,&args) {
             let _=persist(&job.dir.join("review.json"),json!({"reason":code,"operationId":auth.operation_id,

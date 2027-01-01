@@ -394,6 +394,7 @@ fn run(route: &mut Route, name: &str, a: &Value) -> Check<Value> {
     let plan = Plan::new(route,members,&key)?;
     let inputs = plan.inputs(&route.reader.fixture).map_err(|_|INPUT)?;
     route.check()?;
+    environment::check_inherited()?;
     plan.execute(route,inputs).map_err(|_|UNKNOWN)
 }
 
@@ -405,6 +406,7 @@ pub(super) fn dispatch(reader: &Reader, name: &str, a: &Value) -> Result<Value,V
     let reply = result.map_err(|code| {
         let status = match code {
             "METADATA_ROUTE_BUSY" => "pending",
+            c if environment::refused(c) => "refused",
             UNAVAILABLE => "unavailable",
             ARGS|PROFILE|CONFLICT|INPUT|apply::DENIED|apply::DB|"SESSION_DATABASE_ACCESS" => "refused",
             _ => "needs-review",

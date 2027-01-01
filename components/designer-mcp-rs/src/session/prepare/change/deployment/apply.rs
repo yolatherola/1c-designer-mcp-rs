@@ -319,6 +319,7 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
     need(plan.receipt(route,job)? == *prepared,UNKNOWN)?;
     no_file(&batch.root)?;
     batch.config(route,false)?;
+    environment::check_inherited()?;
     // From this point any error is uncertain. Only a terminal receipt can
     // release the claim. A new key or process never re-enters this branch.
     metadata::append(&mut route.index,&format!("{id} {}",batch.request)).map_err(|_|UNKNOWN)?;

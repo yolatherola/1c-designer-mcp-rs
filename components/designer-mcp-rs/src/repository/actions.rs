@@ -734,6 +734,7 @@ impl<'a> Job<'a> {
         }
         self.guard_source(&mut guards)?;
         self.state(false)?;
+        crate::session::environment::check_private()?;
         // The directory, including an empty one from an interrupted reservation, is
         // a permanent one-shot claim. No path removes a claim or relaunches a job.
         fs::create_dir(&self.dir).map_err(|_| UNKNOWN)?;

@@ -254,6 +254,7 @@ fn phase(
 
 fn execute(root: &Path, candidate: &Candidate, pin: &str) -> Check<String> {
     scope(root, false)?;
+    environment::check_private()?;
     let work = root.join("work");
     let mut guards = vec![fresh(&work)?];
     let seal = persist(&work.join("owner.json"), owner(candidate, pin))?;

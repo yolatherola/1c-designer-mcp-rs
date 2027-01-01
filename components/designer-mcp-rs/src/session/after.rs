@@ -306,6 +306,7 @@ fn execute(scope: &Scope, args: &[String], report: &Value) -> Check<()> {
         no_file(&dir.join(name))?;
     }
     no_file(&root.join("verified.json"))?;
+    environment::check_inherited()?;
     persist(&root.join("rust-after.json"), report.clone())?;
     fs::create_dir(dir.join("after")).map_err(|_| "EXIT_DIRECTORY")?;
     persist(&dir.join("after-intent.json"), json!({"args":args}))?;

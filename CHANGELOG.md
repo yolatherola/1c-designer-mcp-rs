@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка окружения перед запуском / Platform launch checks
+
+Перед новой операцией с запуском 1С сервер проверяет системные папки Windows. В сообщении об ошибке указана переменная с недоступным путём. Для чтения сохранённых модулей и проверки статуса прежних операций запускать 1С не требуется.
+
+The server checks Windows folders before reserving new work and again when building the child environment. Existing unknown outcomes remain protected. The environment tests run without 1C.
+
 ### Сверка закрытого сеанса / Closed session review
 
 Владелец учебного сеанса может проверить исходный допуск, квитанцию закрытия, возврат 13 модулей и результат проверки 30 сохранённых файлов через `Preflight::review_exit`. Тесты формата доступны в чистом клоне без 1С.

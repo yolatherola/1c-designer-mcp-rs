@@ -194,6 +194,7 @@ impl Binding {
         let mut job = self.job(reader,source,prepared,grant,dir)?;
         job.prior()?;
         job.before(true)?;
+        crate::session::environment::check_private()?;
         fs::create_dir(&job.dir).map_err(|_| UNCERTAIN)?;
         let result = job.execute();
         if let Err(code) = result {

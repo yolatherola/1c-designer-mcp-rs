@@ -221,7 +221,8 @@ impl Fixture {
                 "PREPARE_EXTRA",
             )?;
         }
-        need(allowed.is_empty(), "PREPARE_MISSING")
+        need(allowed.is_empty(), "PREPARE_MISSING")?;
+        environment::check_inherited()
     }
     fn begin(&self) -> Value {
         json!({"install":self.seal,"mode":MODE,"selection":self.selection,

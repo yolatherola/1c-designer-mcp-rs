@@ -862,6 +862,7 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
     let _db = directory(&f.seed.dir.join("database"))?;
     let _image = held(&f.image)?;
     no_file(&job.root)?;
+    environment::check_inherited()?;
     metadata::append(&mut r.index, &format!("{} {}", plan.id, job.request)).map_err(|_| UNKNOWN)?;
     let source = verified.as_ref().map(|v| v.source.as_path());
     let receipt = job.execute(r, &req, source).map_err(|e| match e {
@@ -890,6 +891,7 @@ impl Reader {
         let mut reply = result.map_err(|code|{
             let state=match code{
                 "METADATA_ROUTE_BUSY"=>"pending",
+                c if environment::refused(c) => "refused",
                 ARG|DENIED|REPLAY|PREVIOUS|STOPPED|"CHANGE_BUNDLE_MISMATCH"|"SESSION_DATABASE_ACCESS"|"CHANGE_COMPLETE"=>"refused",
                 "CHANGE_STATUS_UNAVAILABLE"=>"unavailable",
                 _=>"needs-review"

@@ -102,6 +102,7 @@ impl Plan {
             report["approval"] = json!(approval_pin(&profile, &guard, &receipt["db"],
                 &platform, &report["command_digest"]));
         }
+        environment::check_inherited()?;
         Ok(Self { root: root.into(), exe, guard, profile, report })
     }
 }

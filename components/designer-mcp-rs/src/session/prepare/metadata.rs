@@ -653,6 +653,7 @@ impl<'a> Route<'a> {
         // Distinguish a known refusal before the claim from an interrupted
         // launch. Once claimed, even an early exit must retain the barrier.
         self.check()?;
+        environment::check_inherited()?;
         let request = self.request(a);
         self.execute(&request, &scope).map_err(|_| UNKNOWN)
     }
@@ -667,6 +668,7 @@ impl Reader {
         result.map_err(|code| {
             let status = match code {
                 BUSY => "pending",
+                c if environment::refused(c) => "refused",
                 ARG
                 | BAD_TARGET
                 | BAD_PAGE

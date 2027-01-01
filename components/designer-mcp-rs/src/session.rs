@@ -3,6 +3,7 @@
 //! for Designer. Normal close is a separate, one-shot fixture operation.
 pub(crate) mod after;
 pub(crate) mod bootstrap;
+pub(crate) mod environment;
 mod audit;
 mod client;
 mod close;
@@ -803,60 +804,6 @@ fn wide(text: &str) -> Check<Vec<u16>> {
     Ok(units)
 }
 
-fn environment(private: Option<&Path>) -> Check<Vec<u16>> {
-    // Do not pass credentials, language startup settings or inherited search paths.
-    let mut env = BTreeMap::new();
-    for key in [
-        "ALLUSERSPROFILE",
-        "APPDATA",
-        "COMPUTERNAME",
-        "COMSPEC",
-        "HOMEDRIVE",
-        "HOMEPATH",
-        "LOCALAPPDATA",
-        "NUMBER_OF_PROCESSORS",
-        "OS",
-        "PROCESSOR_ARCHITECTURE",
-        "PROGRAMDATA",
-        "PROGRAMFILES",
-        "PROGRAMFILES(X86)",
-        "PROGRAMW6432",
-        "SYSTEMDRIVE",
-        "SYSTEMROOT",
-        "TEMP",
-        "TMP",
-        "USERDOMAIN",
-        "USERNAME",
-        "USERPROFILE",
-        "WINDIR",
-    ] {
-        if let Ok(v) = std::env::var(key) {
-            env.insert(key, v);
-        }
-    }
-    if let Some(base) = private {
-        for (key, leaf) in [
-            ("APPDATA", "roaming"),
-            ("LOCALAPPDATA", "local"),
-            ("TEMP", "temp"),
-            ("TMP", "temp"),
-        ] {
-            let dir = base.join(leaf);
-            local(&dir)?;
-            need(dir.is_dir(), "SESSION_ENV")?;
-            env.insert(key, dir.to_str().ok_or("SESSION_ENV")?.to_owned());
-        }
-    }
-    let system = env.get("SYSTEMROOT").ok_or("SESSION_ENV")?;
-    env.insert("PATH", format!("{system}\\System32;{system}"));
-    env.insert("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false".to_string());
-    let mut result = Vec::new();
-    for (key, value) in env {
-        result.extend(wide(&format!("{key}={value}"))?);
-    }
-    result.push(0);
-    Ok(result)
-}
 fn command_line(image: &str, args: &[String]) -> Check<Vec<u16>> {
     let tokens = std::iter::once(image).chain(args.iter().map(String::as_str));
     let mut parts = Vec::new();
@@ -905,7 +852,7 @@ fn launch_checked(
     let dir = wide(root.to_str().ok_or("SESSION_ROOT")?)?;
     need(!image.contains(['"', '\r', '\n']), "SESSION_IMAGE")?;
     let mut command = command_line(image, args)?;
-    let env = environment(private)?;
+    let env = environment::block(private)?;
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         dwFlags: STARTF_USESHOWWINDOW,
@@ -1193,6 +1140,7 @@ pub(crate) fn start(path: &Path, pin: &str, direct: bool) -> Check<(PathBuf, Str
         launch_record["serverBirth"] = json!(dispatch::supervisor::birth()?);
         launch_record["serverImage"] = json!(image);
     }
+    environment::check_inherited()?;
     let start = persist(&root.join("rust-start.json"), launch_record)?;
     let intent = persist(&scope.dir.join("process-intent.json"), json!({"args":args}))?;
     scope.observe(true)?;
