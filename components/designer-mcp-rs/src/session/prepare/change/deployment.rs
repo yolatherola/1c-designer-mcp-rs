@@ -1,5 +1,5 @@
-//! Prepare selected existing module bodies together. The extended preflight
-//! is read-only with respect to the platform, including after a restart.
+//! Prepare selected existing module bodies together. Only the two explicit
+//! application modes can write. The v3 preflight always remains read-only.
 //! The installation selects the exact members. Only the selected Main files
 //! are read through Designer. Application requires a separate opt-in mode.
 //! Neither mode supports a repository.
@@ -21,6 +21,7 @@ const STATUS: &str = "mixed_package_status";
 pub(crate) const TOOLS: [&str; 2] = [PREPARE, STATUS];
 const MODE: &str = "rust-module-deployment-v1";
 const WRITE_MODE: &str = "rust-module-deployment-v2";
+const EXTENDED_WRITE: &str = "rust-module-deployment-v4";
 const PROFILE: &str = "MIXED_MODULE_PROFILE";
 const ARGS: &str = "MIXED_MODULE_ARGUMENTS";
 const INPUT: &str = "MIXED_MODULE_BUNDLE_DRIFT";
@@ -97,19 +98,20 @@ fn exact_children(dir: &Path, names: &[&str]) -> Check<()> {
 }
 
 pub(super) fn enabled(value: &Value) -> bool {
-    value["mode"] == WRITE_MODE && value["allowSave"] == true && value["allowUpdate"] == true
+    (value["mode"] == WRITE_MODE || value["mode"] == EXTENDED_WRITE)
+        && value["allowSave"] == true && value["allowUpdate"] == true
 }
 
 fn parse_profile(value: &Value) -> Check<Vec<Member>> {
     let mut profile = value.clone();
-    if profile["mode"] == WRITE_MODE {
+    if profile["mode"] == WRITE_MODE || profile["mode"] == EXTENDED_WRITE {
         let fields = profile.as_object_mut().ok_or(PROFILE)?;
         for key in ["allowSave", "allowUpdate"] {
             need(fields.remove(key).is_some_and(|v| v.is_boolean()), PROFILE)?;
         }
     }
     let p: Profile = serde_json::from_value(profile).map_err(|_| PROFILE)?;
-    let extended = p.mode == preflight::MODE;
+    let extended = matches!(p.mode.as_str(),preflight::MODE | EXTENDED_WRITE);
     need((extended || matches!(p.mode.as_str(), MODE | WRITE_MODE))
         && (1..=32).contains(&p.members.len()), PROFILE)?;
     let (mut names, mut ids, mut changes) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -241,6 +243,13 @@ struct Inputs {
 }
 
 impl Plan {
+    fn body(&self,index:usize) -> Check<String> {
+        match &self.extended {
+            Some(scopes) => Ok(scopes.get(index).ok_or(PROFILE)?.body.clone()),
+            None => Ok(self.members.get(index).ok_or(PROFILE)?.paths()?.body),
+        }
+    }
+
     fn new(route: &Route, members: Vec<Member>, key: &str) -> Check<Self> {
         let targets = members.iter().map(|m|json!({"objectName":m.object_name,"uuid":m.uuid}))
             .collect::<Vec<_>>();
@@ -249,7 +258,7 @@ impl Plan {
             .map_err(|_|PROFILE)?;
         let seed = &route.reader.fixture.seed;
         let mode = &seed.install["moduleDeployment"]["mode"];
-        let extended = if mode == preflight::MODE {
+        let extended = if mode == preflight::MODE || mode == EXTENDED_WRITE {
             Some(preflight::scopes(&members,&selection.files,&route.files,&seed.files)?)
         } else {None};
         let mut expected = Pins::new();
@@ -337,7 +346,7 @@ impl Plan {
             result["verifiedMainFiles"] = json!(self.selection.files);
             result["fixtureReferences"] = json!(scopes.iter().flat_map(|s|s.references.clone())
                 .collect::<Pins>());
-            result["preparationOnly"] = json!(true);
+            result["preparationOnly"] = json!(!route.reader.deployment_apply());
         }
         result["fingerprint"] = json!(hash(&result)?);
         Ok(result)

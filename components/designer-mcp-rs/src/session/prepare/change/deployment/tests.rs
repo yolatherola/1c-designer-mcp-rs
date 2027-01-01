@@ -365,6 +365,93 @@ fn application_requires_an_explicit_profile_and_two_independent_permissions() {
 }
 
 #[test]
+fn application_profile_is_explicit_for_forms_and_services() {
+    for name in ["CommonForm.Demo","WebService.Api","Report.R.Form.Edit",
+        "Document.D.Form.View","DataProcessor.P","Report.R"] {
+        let mut v = sample();
+        v["members"][0]["objectName"] = json!(name);
+        for mode in [MODE,WRITE_MODE,preflight::MODE,EXTENDED_WRITE] {
+            v["mode"] = json!(mode);
+            for save in [false,true] {
+                for update in [false,true] {
+                    let mut candidate = v.clone();
+                    candidate["allowSave"] = json!(save);
+                    candidate["allowUpdate"] = json!(update);
+                    let accepted = validate(&candidate).is_ok();
+                    assert_eq!(accepted,mode==EXTENDED_WRITE);
+                    assert_eq!(accepted && enabled(&candidate),mode==EXTENDED_WRITE && save && update);
+                    for flag in ["allowSave","allowUpdate"] {
+                        let mut missing = candidate.clone();
+                        missing.as_object_mut().unwrap().remove(flag);
+                        assert!(validate(&missing).is_err());
+                        missing[flag] = json!("true");
+                        assert!(validate(&missing).is_err());
+                    }
+                    candidate["recursive"] = json!(true);
+                    assert!(validate(&candidate).is_err());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn form_import_selects_only_the_verified_support_files() {
+    let mut before = Pins::new();
+    let mut changes = Pins::new();
+    let mut selectors = BTreeSet::new();
+    for parent in ["CommonForms/View","Documents/D/Forms/View",
+        "Reports/R/Forms/View","DataProcessors/P/Forms/View"] {
+        let body = format!("{parent}/Ext/Form/Module.bsl");
+        let desc = format!("{parent}.xml");
+        let layout = format!("{parent}/Ext/Form.xml");
+        for name in [&desc,&layout,&body] {before.insert(name.clone(),"a".repeat(64));}
+        changes.insert(body,"b".repeat(64));
+        selectors.insert(if parent.starts_with("CommonForms/") {desc} else {layout});
+    }
+    for body in ["CommonModules/M/Ext/Module.bsl","WebServices/S/Ext/Module.bsl",
+        "Documents/D/Ext/ObjectModule.bsl","Reports/R/Ext/ObjectModule.bsl",
+        "DataProcessors/P/Ext/ObjectModule.bsl","CommonForms/Old/Ext/Form.bin",
+        "Documents/D/Forms/Old/Ext/Form.bin","Reports/R/Forms/Old/Ext/Form.bin",
+        "DataProcessors/P/Forms/Old/Ext/Form.bin"] {
+        changes.insert(body.into(),"c".repeat(64));
+        selectors.insert(body.to_owned());
+        before.insert(body.into(),"d".repeat(64));
+    }
+    let import = preflight::import(&changes,&before).unwrap();
+    assert_eq!(import.selectors,selectors);
+    assert_eq!((changes.len(),import.files.len()),(13,18));
+    for (path,pin) in &import.files {
+        assert_eq!(pin,changes.get(path).unwrap_or(&before[path]));
+        assert!(!path.ends_with("/View.xml") || path.starts_with("CommonForms/"));
+    }
+    for file in before.keys() {
+        let mut missing = before.clone();
+        missing.remove(file);
+        assert!(preflight::import(&changes,&missing).is_err());
+    }
+    for extra in ["CommonForms/View.xml","CommonForms/View/Ext/Form.xml","Configuration.xml"] {
+        let mut injected = changes.clone();
+        injected.insert(extra.into(),"e".repeat(64));
+        assert!(preflight::import(&injected,&before).is_err());
+    }
+    let mut old = before.clone();
+    old.extend(changes.clone());
+    assert!(preflight::import(&changes,&old).is_err());
+}
+
+#[test]
+fn managed_export_bom_is_not_stored_text_or_an_ordinary_form() {
+    let managed = "Documents/D/Forms/F/Ext/Form/Module.bsl";
+    let bsl = b"\xef\xbb\xbf// code\r\n";
+    assert_eq!(preflight::stored_bytes(managed,bsl).unwrap(),b"// code\r\n");
+    assert_eq!(preflight::stored_bytes(managed,b"// code").unwrap(),b"// code");
+    assert_eq!(preflight::stored_bytes("CommonModules/M/Ext/Module.bsl",bsl).unwrap(),bsl);
+    assert_eq!(preflight::stored_bytes("WebServices/M/Ext/Module.bsl",bsl).unwrap(),bsl);
+    assert!(preflight::stored_bytes("CommonForms/F/Ext/Form.bin",bsl).is_err());
+}
+
+#[test]
 fn group_application_excludes_other_routes_and_reused_keys() {
     let members = parse_profile(&sample()).unwrap();
     let a = json!({"candidateId":"d".repeat(32),"requestKey":"e".repeat(32),

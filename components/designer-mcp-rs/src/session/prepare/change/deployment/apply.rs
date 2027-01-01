@@ -55,14 +55,39 @@ fn compare(raw: &[u8], pending: &[Member]) -> Check<()> {
     if !pending.is_empty() {
         expected.push_str("\t- ***Конфигурация.EditorFixture\n");
     }
+    // The Russian 8.3.18 Brief report groups nested forms under the owner,
+    // even when the owner module itself was not selected. No wildcard lines.
+    let mut groups = BTreeMap::<(u8,&str), (bool,BTreeSet<&str>)>::new();
+    let labels = ["ОбщийМодуль","WebСервис","ОбщаяФорма","Документ","Отчет","Обработка"];
     for m in pending {
         let (kind,short) = m.object_name.split_once('.').ok_or(PROFILE)?;
-        let (label,module) = match kind {
-            "CommonModule" => ("ОбщийМодуль","Модуль"),
-            "Document" => ("Документ","Модуль объекта"),
+        let rank = match kind {
+            "CommonModule"=>0, "WebService"=>1, "CommonForm"=>2,
+            "Document"=>3, "Report"=>4, "DataProcessor"=>5, _=>return Err(PROFILE),
+        };
+        let (name,form) = match short.split_once(".Form.") {
+            Some((parent,leaf)) if rank>=3 => (parent,Some(leaf)),
+            None => (short,None),
             _ => return Err(PROFILE),
         };
-        expected.push_str(&format!("\t\t- ***{label}.{short}\n\t\t\t- {module} - Изменено\n"));
+        let (body,children) = groups.entry((rank,name)).or_default();
+        if let Some(leaf) = form {
+            need(children.insert(leaf),PROFILE)?;
+        } else {
+            need(!*body,PROFILE)?;
+            *body = true;
+        }
+    }
+    for ((rank,name),(body,children)) in groups {
+        let label = labels[rank as usize];
+        expected.push_str(&format!("\t\t- ***{label}.{name}\n"));
+        if body {
+            let item = match rank {0|1=>"Модуль",2=>"Форма",_=>"Модуль объекта"};
+            expected.push_str(&format!("\t\t\t- {item} - Изменено\n"));
+        }
+        for leaf in children {
+            expected.push_str(&format!("\t\t\t- ***{label}.{name}.Форма.{leaf}\n\t\t\t\t- Форма - Изменено\n"));
+        }
     }
     need(text == expected,FOREIGN)
 }
@@ -83,18 +108,20 @@ struct Batch<'a> {
     proposed: Pins,
     select: Vec<u8>,
     load: Vec<u8>,
+    import: Pins,
 }
 
 impl<'a> Batch<'a> {
-    fn new(plan: &'a Plan, root: PathBuf, request: String) -> Self {
+    fn new(plan: &'a Plan, root: PathBuf, request: String) -> Check<Self> {
         let mut proposed = plan.selection.files.clone();
         proposed.extend(plan.expected.clone());
-        Self { plan, root, request, proposed,
+        let import = preflight::import(&plan.expected,&plan.selection.files)?;
+        Ok(Self { plan, root, request, proposed,
             select:list(plan.members.iter().map(|m|m.object_name.as_str())),
-            load:list(plan.expected.keys().map(String::as_str)) }
+            load:list(import.selectors.iter().map(String::as_str)), import:import.files })
     }
 
-    fn config(&self, route: &Route, updated: bool) -> Check<Value> {
+    fn config(&self, route: &Route, updated: bool, both: bool) -> Check<Value> {
         use crate::storage::{Module,selected_source};
         route.check()?;
         let dir = &route.reader.fixture.seed.dir;
@@ -103,16 +130,23 @@ impl<'a> Batch<'a> {
         let file = database(&dir.join("database/1Cv8.1CD"),route.db,true)?;
         crate::profile::with_held(file, |f| {
             let mut observed = Pins::new();
-            for member in &self.plan.members {
-                let (kind,short) = member.object_name.split_once('.').ok_or(PROFILE)?;
-                let body = member.paths()?.body;
+            for (index,member) in self.plan.members.iter().enumerate() {
+                let target = route.reader.fixture.seed.module_target(&member.uuid)?;
+                let top = target.kind.split('.').next().ok_or(PROFILE)?;
+                need(format!("{top}.{}",target.full)==member.object_name,PROFILE)?;
+                let body = self.plan.body(index)?;
                 let raw = pinned(&source.join(&body),pins.get(&body).ok_or(PROFILE)?,M)?;
-                let expected = normalized(&raw)?;
-                let target = Module { kind,model:None,full:short,expected:&expected };
-                let result = selected_source(f,&member.uuid,PLATFORM,Some(target),Some(false))
-                    .map_err(|_|DB)?;
-                need(result["main"] == false && result["text"].as_str().ok_or(DB)?.as_bytes() == raw
-                    && database_id(f)? == route.db,DB)?;
+                let stored = preflight::stored_bytes(&body,&raw)?;
+                let expected = normalized(&stored)?;
+                if !updated {need(target.expected==expected,DB)?;}
+                for main in [false,true] {
+                    if main && !both {continue;}
+                    let module = Module { kind:target.kind,model:target.model,full:target.full,expected:&expected };
+                    let result = selected_source(f,&member.uuid,PLATFORM,Some(module),Some(main))
+                        .map_err(|_|DB)?;
+                    need(result["main"] == main && result["text"].as_str().ok_or(DB)?.as_bytes() == stored
+                        && database_id(f)? == route.db,DB)?;
+                }
                 observed.insert(body,sha256(&raw));
             }
             Ok(json!(observed))
@@ -127,12 +161,12 @@ impl<'a> Batch<'a> {
             no_file(&job.file("payload"))?;
         } else {
             need(bounded(&job.file("load.txt"),65536)? == self.load,INPUT)?;
-            exact_files(&job.file("payload"),&self.plan.expected)?;
+            exact_files(&job.file("payload"),&self.import)?;
         }
         Ok(())
     }
 
-    fn stage(&self, job: &Native, inputs: &Inputs) -> Check<Vec<File>> {
+    fn stage(&self, f:&Fixture, job: &Native, inputs: &Inputs) -> Check<Vec<File>> {
         fs::create_dir(job.root).map_err(|_|UNKNOWN)?;
         let mut holds = vec![directory(job.root)?];
         write_once(&job.file("select.txt"),&self.select)?;
@@ -140,7 +174,17 @@ impl<'a> Batch<'a> {
         if !job.update {
             write_once(&job.file("load.txt"),&self.load)?;
             holds.push(held(&job.file("load.txt"))?);
-            for (file,body) in &inputs.bodies {
+            for (file,pin) in &self.import {
+                let support;
+                let body = if let Some(data) = inputs.bodies.get(file) {
+                    need(self.plan.expected.get(file)==Some(pin) && sha256(data)==*pin,INPUT)?;
+                    data
+                } else {
+                    need(self.plan.extended.is_some() && !self.plan.expected.contains_key(file)
+                        && self.plan.selection.files.get(file)==Some(pin),INPUT)?;
+                    support = pinned(&f.seed.dir.join("baseline").join(file),pin,2*M)?;
+                    &support
+                };
                 let target = job.file("payload").join(file);
                 fs::create_dir_all(target.parent().ok_or(INPUT)?).map_err(|_|UNKNOWN)?;
                 for dir in target.ancestors().skip(1).take_while(|d| *d!=job.root) {
@@ -196,7 +240,7 @@ impl<'a> Batch<'a> {
         let path = self.root.join(if update { "update" } else { "save" });
         let job = Native { root:&path, request:&self.request, update };
         let _holds = match live {
-            Some((_,inputs)) => self.stage(&job,inputs)?,
+            Some((_,inputs)) => self.stage(f,&job,inputs)?,
             None => vec![directory(&path)?],
         };
         self.inputs(&job)?;
@@ -219,7 +263,7 @@ impl<'a> Batch<'a> {
                         need(previous["saved"] == true,UNKNOWN)?;
                         pin_json(&self.root.join("saved.json"),&hash(&previous)?)?;
                     }
-                    self.config(route,false)?;
+                    self.config(route,false,!update && self.plan.extended.is_some())?;
                     for (n,read) in ["before","pending"].iter().enumerate() {
                         let (step,error) = self.inspect(f,&job,read)?;
                         need(error.is_none() && steps.get(n)==Some(&step),UNKNOWN)?;
@@ -242,7 +286,7 @@ impl<'a> Batch<'a> {
             (name.clone(),pins[name].clone())
         }).collect();
         if let Some((route,_)) = live {
-            need(self.config(route,updated)? == json!(config),UNKNOWN)?;
+            need(self.config(route,updated,updated && self.plan.extended.is_some())? == json!(config),UNKNOWN)?;
         }
         self.inputs(&job)?;
         Ok(json!({"commands":steps,"configurationDB":config,"failure":failure,
@@ -298,7 +342,7 @@ pub(super) fn verify_receipt(route:&Route,plan:&Plan,prepared:&Value,row:&metada
     need(key(a,&plan.members)? == row.key && req == route.request(a),UNKNOWN)?;
     bind(a,prepared)?;
     let result = pin_json(&root.join("receipt.json"),pin)?;
-    let batch = Batch::new(plan,root,row.request.clone());
+    let batch = Batch::new(plan,root,row.request.clone())?;
     need(batch.result(&route.reader.fixture,a,None)? == result,UNKNOWN)?;
     Ok((a.clone(),result))
 }
@@ -307,7 +351,7 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
     bind(a,prepared)?;
     let id = key(a,&plan.members)?;
     let req = route.request(a);
-    let batch = Batch::new(plan,route.base.join(&id),hash(&req)?);
+    let batch = Batch::new(plan,route.base.join(&id),hash(&req)?)?;
     let f = &route.reader.fixture;
     let inputs = plan.inputs(f).map_err(|_|INPUT)?;
     let mut holds = vec![directory(&f.seed.dir)?,directory(&f.seed.dir.join("database"))?,
@@ -315,8 +359,9 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
         held(&job.join("receipt.json"))?];
     for file in plan.expected.keys() {
         let old = pinned(&job.join("files").join(file),&plan.selection.files[file],M)?;
-        need(normalized(&old).map_err(|_|INPUT)? !=
-            normalized(inputs.bodies.get(file).ok_or(INPUT)?).map_err(|_|INPUT)?,INPUT)?;
+        let proposed = preflight::stored_bytes(file,inputs.bodies.get(file).ok_or(INPUT)?)?;
+        need(normalized(&preflight::stored_bytes(file,&old)?).map_err(|_|INPUT)? !=
+            normalized(&proposed).map_err(|_|INPUT)?,INPUT)?;
         let path = job.join("payload").join(file);
         for dir in path.ancestors().skip(1).take_while(|d| *d!=job) {
             holds.push(directory(dir)?);
@@ -325,7 +370,7 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
     }
     need(plan.receipt(route,job)? == *prepared,UNKNOWN)?;
     no_file(&batch.root)?;
-    batch.config(route,false)?;
+    batch.config(route,false,false)?;
     environment::check_inherited()?;
     // From this point any error is uncertain. Only a terminal receipt can
     // release the claim. A new key or process never re-enters this branch.
@@ -365,6 +410,41 @@ mod tests {
             txt.replace("Demo2","Extra"),txt.replace("Модуль объекта","Модуль менеджера"),
             txt.replace("EditorFixture","Other"),txt.replace("Изменено","Добавлено"),
             txt.split("\t\t- ***Документ").next().unwrap().to_owned(), HEADING.to_owned()] {
+            assert_eq!(compare(other.as_bytes(),&members),Err(FOREIGN));
+        }
+    }
+
+    #[test]
+    fn exact_report_groups_forms_without_granting_a_parent_module_change() {
+        let mut profile = super::super::tests::sample();
+        profile["mode"] = json!(preflight::MODE);
+        let mut rows = vec![];
+        for (i,name) in ["Report.R.Form.View","CommonForm.Common","Document.D",
+            "Document.D.Form.Edit","WebService.Api","DataProcessor.P"].iter().enumerate() {
+            let mut item = profile["members"][0].clone();
+            item["objectName"] = json!(name);
+            item["uuid"] = json!(format!("00000000-1111-2222-3333-{:012}",i+1));
+            item["changeId"] = json!(format!("{:032x}",i+1));
+            rows.push(item);
+        }
+        profile["members"] = json!(rows);
+        let members = parse_profile(&profile).unwrap();
+        let body = concat!(
+            "\t- ***Конфигурация.EditorFixture\n",
+            "\t\t- ***WebСервис.Api\n\t\t\t- Модуль - Изменено\n",
+            "\t\t- ***ОбщаяФорма.Common\n\t\t\t- Форма - Изменено\n",
+            "\t\t- ***Документ.D\n\t\t\t- Модуль объекта - Изменено\n",
+            "\t\t\t- ***Документ.D.Форма.Edit\n\t\t\t\t- Форма - Изменено\n",
+            "\t\t- ***Отчет.R\n",
+            "\t\t\t- ***Отчет.R.Форма.View\n\t\t\t\t- Форма - Изменено\n",
+            "\t\t- ***Обработка.P\n\t\t\t- Модуль объекта - Изменено\n");
+        let expected = format!("{HEADING}{body}");
+        assert_eq!(compare(expected.as_bytes(),&members),Ok(()));
+        assert_eq!(compare(expected.replace('\n',"\r\n").as_bytes(),&members),Ok(()));
+        for other in [expected.replace("Отчет.R\n","Отчет.R\n\t\t\t- Модуль объекта - Изменено\n"),
+            expected.replace("Edit","Foreign"),expected.replace("View","View2"),
+            expected.replace("WebСервис","Документ"),expected.replace("Изменено","Добавлено"),
+            expected.replace("\t\t\t- Форма - Изменено\n",""),format!("{expected}{body}")] {
             assert_eq!(compare(other.as_bytes(),&members),Err(FOREIGN));
         }
     }

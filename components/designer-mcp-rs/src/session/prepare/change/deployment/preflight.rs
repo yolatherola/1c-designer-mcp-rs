@@ -1,8 +1,56 @@
-//! Exact preflight for existing synthetic module packages. No application mode.
+//! Exact preflight, file dependencies and stored text for synthetic modules.
 use super::*;
 use crate::template::{forms, resources};
 
 pub(super) const MODE: &str = "rust-module-preflight-v3";
+
+// Resolve the platform import separately from the changed bodies. The old
+// profile never admits managed forms. Only dependencies in the verified Main
+// selection can enter the extra file set, always with their original hashes.
+pub(super) struct Import {
+    pub(super) selectors: BTreeSet<String>,
+    pub(super) files: Pins,
+}
+
+pub(super) fn import(bodies:&Pins, main:&Pins) -> Check<Import> {
+    let mut selectors = BTreeSet::new();
+    let mut files = bodies.clone();
+    for (body,pin) in bodies {
+        need(main.get(body).is_some_and(|old|old!=pin),PROFILE)?;
+        let selector = if let Some(stem)=body.strip_suffix("/Ext/Form/Module.bsl") {
+            let layout = format!("{stem}/Ext/Form.xml");
+            let descriptor = format!("{stem}.xml");
+            let owner = main.get(&descriptor).ok_or(PROFILE)?;
+            need(files.insert(layout.clone(),main.get(&layout).ok_or(PROFILE)?.clone()).is_none(),PROFILE)?;
+            if stem.starts_with("CommonForms/") {
+                need(files.insert(descriptor.clone(),owner.clone()).is_none(),PROFILE)?;
+                descriptor
+            } else {
+                need(stem.contains("/Forms/"),PROFILE)?;
+                layout
+            }
+        } else {
+            need(body.ends_with("/Ext/Module.bsl") || body.ends_with("/Ext/ObjectModule.bsl")
+                || body.ends_with("/Ext/Form.bin"),PROFILE)?;
+            body.clone()
+        };
+        need(selectors.insert(selector),PROFILE)?;
+    }
+    need(!selectors.is_empty() && selectors.len()==bodies.len(),PROFILE)?;
+    Ok(Import{selectors,files})
+}
+
+// The exported managed BSL file carries a UTF-8 BOM outside the stored text.
+// Ordinary modules are a named stream, not the entire Form.bin container.
+pub(super) fn stored_bytes(path:&str, data:&[u8]) -> Check<Vec<u8>> {
+    if path.ends_with("/Ext/Form.bin") {
+        crate::resource::ordinary_module(data)
+    } else if path.ends_with("/Ext/Form/Module.bsl") {
+        Ok(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data).to_vec())
+    } else {
+        Ok(data.to_vec())
+    }
+}
 
 pub(super) fn valid_name(kind: &str, name: &str, extended: bool) -> bool {
     let ident = |s: &str| (1..=128).contains(&s.chars().count())

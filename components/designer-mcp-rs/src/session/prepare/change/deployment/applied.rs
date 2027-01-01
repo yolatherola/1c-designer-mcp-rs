@@ -56,13 +56,15 @@ pub(super) fn with_sources(route:&mut Route, request:Option<&str>, main:bool,
     let plan = history(route)?;
     let inputs = plan.inputs(f).map_err(|_|CHANGED)?;
     let mut changes = BTreeMap::new();
-    for m in &plan.members {
-        let path = m.paths()?.body;
+    for (index,m) in plan.members.iter().enumerate() {
+        let path = plan.body(index)?;
         let body = inputs.bodies.get(&path).ok_or(SCOPE)?;
         let target = seed.module_target(&m.uuid)?;
-        need(format!("{}.{}",target.kind,target.full) == m.object_name
+        let top = target.kind.split('.').next().ok_or(SCOPE)?;
+        need(format!("{top}.{}",target.full) == m.object_name
             && sha256(body) == m.candidate_sha256,SCOPE)?;
-        need(changes.insert(m.uuid.as_str(),(normalized(body)?,body)).is_none(),SCOPE)?;
+        let stored = preflight::stored_bytes(&path,body)?;
+        need(changes.insert(m.uuid.as_str(),(normalized(&stored)?,stored)).is_none(),SCOPE)?;
     }
     let mut ids = changes.keys().copied().collect::<BTreeSet<_>>();
     ids.extend(request);
