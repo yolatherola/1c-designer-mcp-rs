@@ -2,6 +2,8 @@
 //! This library never chooses a helper executable or opens an editor.
 //! The caller owns the server Child and supplies its trusted helper factory.
 use crate::sha256;
+mod session;
+pub use session::{Handoff, Session};
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
@@ -170,6 +172,8 @@ fn grant(prior: &[Opening], launch: &str, request: &[u8], permit: &[u8], frame: 
 /// One broker per newly launched server. A failed assignment consumes the
 /// remaining attempts. The caller must retain the broker for diagnostics.
 pub struct Broker<'a> {
+    controller_pin: String,
+    channels_pin: String,
     server: &'a Child,
     pairs: std::collections::VecDeque<(File, File)>,
     last: Option<Child>,
@@ -201,7 +205,8 @@ impl<'a> Broker<'a> {
             probes.push(probe);
         }
         alive(server)?;
-        Ok(Self { server, pairs, last:None, stopped:false, sent:vec![] })
+        Ok(Self { server, pairs, last:None, stopped:false, sent:vec![],
+            controller_pin:sha256(controller), channels_pin:sha256(signal) })
     }
 
     /// The caller can inspect the most recent helper even if its reply was lost.

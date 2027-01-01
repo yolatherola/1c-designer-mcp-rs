@@ -134,7 +134,9 @@ impl Assignments {
         self.verify(g, &signal, &req, &result)?;
         let grant = json!({"index":n,"request":digest(&req)?});
         let permit = g.scope.config.root.join(format!("rust-permit-{n}.json"));
-        let pin = persist(&permit, grant.clone())?;
+        // A supervising client may observe the name before reading the wire.
+        // Publish only after the exclusive writer is flushed and closed.
+        let pin = publish_signal(&permit, grant.clone())?;
         // Never issue a second grant after an interrupted or ambiguous reply.
         self.issued = n;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -157,7 +159,7 @@ impl Assignments {
 impl Assignments {
     // Exercise the same compact grant, process-bound receipt and response
     // parser as issue(), without creating an editor, lease or write request.
-    pub(crate) fn test_exchange(&mut self, pair: &mut (File, File), request: &Value) -> Check<()> {
+    pub(crate) fn test_exchange(&mut self, pair: &mut (File, File), request: &Value) -> Check<Value> {
         let n = self.hosts.len() + 1;
         send(&mut pair.1, json!({"index":n,"request":digest(request)?}))?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -166,7 +168,7 @@ impl Assignments {
         let host = &reply["host"];
         Process::open(number(&host["pid"])?,field(host,"birth")?,None)?.verify()?;
         self.hosts.push(host.clone());
-        Ok(())
+        Ok(reply)
     }
 }
 

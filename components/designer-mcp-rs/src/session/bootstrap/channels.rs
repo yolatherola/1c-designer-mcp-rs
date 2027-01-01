@@ -218,7 +218,44 @@ mod assigned_client {
         std::io::stdout().flush().unwrap();
         let (mut pairs, lease) = server.connect(&root, &digest).unwrap();
         let mode = std::env::var("MCP_TEST_MODE").unwrap();
-        if mode == "lost" {
+        if mode.starts_with("session-") {
+            let dir = root.join("rust-supervisor");
+            fs::create_dir(&dir).unwrap();
+            let mut approve = [0];
+            std::io::stdin().read_exact(&mut approve).unwrap();
+            assert_eq!(approve,[1]);
+            let launch = sha256(&bounded(&root.join("launch.json"),65536).unwrap());
+            for (i,pair) in pairs.iter_mut().enumerate() {
+                let n = i + 1;
+                let mut req = request(n);
+                req["launch"] = json!(launch);
+                if mode == "session-foreign" { req["state"]["pid"] = json!(77); }
+                let digest = publish_signal(&dir.join(format!("open-{n}.json")),req.clone()).unwrap();
+                publish_signal(&root.join(format!("rust-permit-{n}.json")),
+                    json!({"index":n,"request":digest})).unwrap();
+                if mode == "session-foreign" || mode == "session-drift" { break; }
+                let mut receipt = assignments.test_exchange(pair,&req).unwrap();
+                if mode == "session-wrong" { receipt["host"]["birth"] = json!("f".repeat(16)); }
+                publish_signal(&dir.join(format!("host-{n}.json")),receipt).unwrap();
+                pair.1.write_all(&[n as u8]).unwrap();
+                let mut echo = [0];
+                pair.0.read_exact(&mut echo).unwrap();
+                assert_eq!(echo,[n as u8]);
+                if mode == "session-wrong" { break; }
+            }
+            // Keep records available until the independent client finished its audit.
+            std::io::stdin().read_exact(&mut approve).unwrap();
+            assert_eq!(approve,[2]);
+            for n in 1..=3 {
+                for path in [root.join(format!("rust-permit-{n}.json")),
+                    dir.join(format!("open-{n}.json")), dir.join(format!("host-{n}.json"))] {
+                    if path.exists() { fs::remove_file(path).unwrap(); }
+                }
+            }
+            fs::remove_dir(dir).unwrap();
+            fs::remove_file(root.join("launch.json")).unwrap();
+            fs::remove_file(root.join("rust-session.json")).unwrap();
+        } else if mode == "lost" {
             let digest = sha256(request(1).to_string().as_bytes());
             // Close only our receipt reader. The grant remains readable.
             let [(rx, mut tx), _, _] = pairs;
@@ -275,6 +312,56 @@ mod assigned_client {
         let mut client = assigned::Broker::connect(&server, Pins {
             executable:&"a".repeat(64),installation:&"b".repeat(64),prepared:&"c".repeat(64)
         },&marker,&signal).unwrap();
+        if mode.starts_with("session-") {
+            let targets: serde_json::Map<String,Value> = (0..13).map(|i|(i.to_string(),json!(i))).collect();
+            let launch = json!({"root":root,"seal":"b".repeat(64),"prepared":"c".repeat(64),
+                "service_pid":u32::MAX-1,"service_birth":"1".repeat(16),"rust_coordinator":true,
+                "owner":"4".repeat(64),"library":"5".repeat(64),"targets":targets});
+            let mut live = launch.clone();
+            live["pid"] = json!(u32::MAX);
+            live["birth"] = json!("e".repeat(16));
+            let launch_pin = publish_signal(&root.join("launch.json"),launch).unwrap();
+            let session_file = root.join("rust-session.json");
+            let session_pin = publish_signal(&session_file,live.clone()).unwrap();
+            let mut session = assigned::Session::bind(client,&root,&launch_pin,&session_pin).unwrap();
+            if mode == "session-drift" {
+                live["service_pid"] = json!(7);
+                fs::write(&session_file,live.to_string()).unwrap();
+            }
+            release.write_all(&[1]).unwrap();
+            let limit = Duration::from_secs(10);
+            for n in 1..=3 {
+                let sent = session.serve_next(limit,limit,|input,output| {
+                    assert!(matches!(mode,"session-ok" | "session-wrong"));
+                    child("echo_child").env(PROBE,n.to_string()).stdin(input).stderr(output)
+                        .stdout(Stdio::null()).spawn()
+                });
+                if mode == "session-ok" {
+                    let handoff = sent.unwrap();
+                    assert_eq!(handoff.index,n);
+                    let pid = handoff.pid;
+                    assert_eq!(session.helper().unwrap().id(),pid);
+                    assert_eq!(session.confirmed().len(),n);
+                } else {
+                    let expected = match mode {
+                        "session-foreign" => Error::Permit,
+                        "session-drift" => Error::Record,
+                        "session-wrong" => Error::Unknown,
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(sent,Err(expected));
+                    assert_eq!(session.helper().is_some(),mode=="session-wrong");
+                    assert!(session.confirmed().is_empty());
+                    break;
+                }
+            }
+            assert_eq!(session.serve_next(limit,limit,|_,_| unreachable!()),Err(Error::Order));
+            release.write_all(&[2]).unwrap();
+            drop(session);
+            assert!(server.wait().unwrap().success());
+            assert!(!root.exists());
+            return;
+        }
         for n in 1..=3 {
             let req = request(n).to_string();
             let permit = json!({"index":n,"request":sha256(req.as_bytes())}).to_string();
@@ -329,6 +416,18 @@ mod assigned_client {
     fn three_assigned_pairs_across_five_processes() {
         exercise("ok");
     }
+
+    #[test]
+    fn session_confirms_three_ordered_exits() { exercise("session-ok"); }
+
+    #[test]
+    fn session_rejects_foreign_editor_before_launch() { exercise("session-foreign"); }
+
+    #[test]
+    fn session_rejects_profile_drift_before_launch() { exercise("session-drift"); }
+
+    #[test]
+    fn session_retains_helper_and_blocks_retry_after_wrong_receipt() { exercise("session-wrong"); }
 
     #[test]
     fn wrong_grant_consumes_connection_without_starting_helper() {

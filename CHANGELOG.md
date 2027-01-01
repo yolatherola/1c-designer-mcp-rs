@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Подключения одного редактора / Single-editor session
+
+Библиотека Rust сверяет три последовательных подключения с проверенным сеансом редактора, разрешениями и квитанциями сервера. При ошибке серия останавливается. Тесты на Windows x64 используют локальные процессы. Настоящий редактор требует отдельного учебного стенда и внешнего помощника.
+
+The Rust client now verifies three consecutive handoffs against one pinned editor session and the server receipts. An error stops the series. Windows tests use local child processes. Live editor access still requires a separate installation and helper.
+
 ### Клиент локальных каналов / Local channel client
 
 В библиотеку Rust добавлен клиент `--assigned-stdio`. На Windows x64 проверены три назначения помощника, подмена разрешения, потеря ответа и отказ при занятом помощнике. Для этих тестов 1С не требуется. Запуск помощника редактора остаётся обязанностью владельца стенда.
