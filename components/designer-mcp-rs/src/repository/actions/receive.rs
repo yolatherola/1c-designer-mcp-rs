@@ -9,7 +9,7 @@ pub(super) struct Peer {
     pub(super) get_id: String,
     actor_sha256: String,
     database_id: [u64; 2],
-    initial_form_body_sha256: Option<String>,
+    pub(super) initial_form_body_sha256: Option<String>,
 }
 impl Peer {
     pub(super) fn validate(&self, plan: &Plan, p: &Settings) -> Check<()> {
@@ -98,7 +98,7 @@ impl Plan {
     }
 }
 
-fn exclusive(path: &Path) -> Check<File> {
+pub(super) fn exclusive(path: &Path) -> Check<File> {
     local(path)?;
     OpenOptions::new()
         .read(true)

@@ -21,10 +21,11 @@ impl Change {
                 && p.release_id.is_empty(),
             SCOPE,
         )?;
-        let [_, bsl] = p.load_files();
+        let [xml, bsl] = p.load_files();
         need(
             hex(&self.next_sha256, 64)
-                && p.baseline.get(&bsl).is_some_and(|h| *h != self.next_sha256),
+                && p.baseline.get(&bsl).is_some_and(|h| *h != self.next_sha256 ||
+                    p.review().is_some_and(|r|p.baseline.get(&xml)!=Some(&r.layout_sha256))),
             SCOPE,
         )?;
         need(
@@ -56,6 +57,9 @@ impl Plan {
                 .is_some(),
             SCOPE,
         )?;
+        if let Some(r)=self.review() {
+            need(files.insert(self.load_files()[0].clone(),r.layout_sha256.clone()).is_some(),SCOPE)?;
+        }
         Ok(files)
     }
     pub(super) fn payload(&self, root: &Path) -> Check<PathBuf> {

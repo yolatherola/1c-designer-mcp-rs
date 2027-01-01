@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Одна форма в учебном хранилище / One reviewed form in a training repository
+
+- План одной существующей формы отчёта связан с проверкой захвата, сохранением, помещением и получением вторым пользователем. На искусственной паре 8.3.18 x86 подтверждены изменение XML и BSL в одной версии и отказ при чужом захвате. Для проверки правил без платформы доступны тесты `repository::actions`.
+- The optional `reviewedPlan` binds each separately authorized action to the same form plan and full resource checks. Offline tests cover drift, extra files and mismatched grants. End-to-end verification requires a dedicated two-user training repository.
+
 ### Применение плана форм / Applying a form plan
 
 - Отдельный профиль `rust-managed-form-deployment-v1` применяет один план существующих управляемых форм на искусственной FileDB 8.3.18.1208 x86. На стенде проверены правка разметки документа и правка модуля формы отчёта в одном пакете. Локальные тесты проверяют состав, привязку плана и отказ при подмене файлов.

@@ -22,6 +22,7 @@ use windows_sys::Win32::{
 mod change;
 mod form;
 mod receive;
+mod review;
 use receive::Peer;
 pub(crate) const GET: &str = "get_repository_module";
 use change::Change;
@@ -39,10 +40,13 @@ const MODULE: &str = "0fe48980-252d-11d6-a3c7-0050bae0a776";
 const DOCUMENT: &str = "061d872a-5787-460e-95ac-ed74ea3a3e84";
 
 pub(crate) fn tool(name: &str) -> Option<Tool> {
+    action_schema(name, false)
+}
+fn action_schema(name:&str, reviewed:bool)->Option<Tool> {
     let yes = json!({"type":"boolean","const":true});
     let id = json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
     let oid = json!({"type":"string","format":"uuid"});
-    let (key, help, props) = match name {
+    let (key, mut help, mut props) = match name {
         LOCK => (
             LOCK,
             "Capture one pinned free module on the closed artificial pair. One attempt only.",
@@ -75,6 +79,16 @@ pub(crate) fn tool(name: &str) -> Option<Tool> {
         ),
         _ => return None,
     };
+    if reviewed && matches!(name, LOCK | SAVE | COMMIT | GET) {
+        props["planFingerprint"]=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        help=match name {
+            LOCK=>"Capture the reviewed form only. The report must remain free.",
+            SAVE=>"Save the reviewed form layout and module after capture. No database update or commit.",
+            COMMIT=>"Commit only the reviewed form with separate permission and its verified save receipt.",
+            GET=>"Receive only the verified form revision in the bound peer. No database update.",
+            _=>return None,
+        };
+    }
     let required = props.as_object()?.keys().collect::<Vec<_>>();
     let schema = json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     Some(
@@ -324,7 +338,7 @@ impl Action {
     }
     fn args(self, p: &Plan, oid: &str, prior: &Value) -> Value {
         let id = self.id(p);
-        match self {
+        let mut args=match self {
             Self::Capture => {
                 json!({"operationId":id,"objectUuid":oid,"confirmedCapturePermission":true})
             }
@@ -340,7 +354,11 @@ impl Action {
             Self::Get => {
                 json!({"operationId":id,"objectUuid":oid,"confirmedGetPermission":true,"commitReceipt":prior,"version":2})
             }
+        };
+        if let Some(review)=p.review() {
+            args["planFingerprint"]=json!(review.plan_fingerprint);
         }
+        args
     }
 }
 
@@ -392,6 +410,9 @@ impl<'a> Job<'a> {
         let mut current = json!({"target":target,"control":control});
         if self.action == Action::Get {
             current["pair"] = self.pair(&current, after)?;
+            self.check_layers(&current,after)?;
+        } else {
+            self.reviewed_state(&mut current,after)?;
         }
         if !after && let Some(parent) = self.action.parent() {
             let previous = load(&parent.folder(&self.reader.p.root).join("final.json"))?;
@@ -532,6 +553,7 @@ impl<'a> Job<'a> {
             if self.plan.change.is_some() {
                 self.plan.payload(&p.root)?;
             }
+            self.plan.guard_review(p, &mut Vec::new())?;
             let current = self.state(false)?;
             need(
                 current == load(&self.file("precondition.json"))?,
@@ -622,6 +644,7 @@ impl<'a> Job<'a> {
                     UNKNOWN,
                 )?;
             }
+            self.check_layers(&record,after)?;
             same_record(&before, &record, "control")?;
             if self.action == Action::Get {
                 self.plan.verify_clients(&record["pair"], &record["target"]["history"],
@@ -638,6 +661,12 @@ impl<'a> Job<'a> {
  "objectUuid":self.reader.p.targets[0].object_uuid,"capture":self.action.state(true),"version":self.action.version(true),"controlUnchanged":true,
  "sourceVerified":true,"observations":proof,"processes":phases,"status":"verified","resultKnown":true,
  "resourcesReleased":true,"automaticRetry":false,"storedChanges":u8::from(self.action==Action::Commit)});
+        if let Some(review)=self.plan.review() {
+            receipt["formPlan"]=review.identity();
+            if self.action==Action::Save {
+                need(post["formLayers"]==final_state["formLayers"],UNKNOWN)?;
+            }
+        }
         if let Some(next) = &self.plan.change {
             receipt["history"] = final_state["target"]["history"].clone();
             if matches!(self.action, Action::Save | Action::Commit | Action::Get) {
@@ -750,6 +779,7 @@ impl<'a> Job<'a> {
             guards.push(held(&p.root.join("saved-baseline").join(name))?);
         }
         self.guard_source(&mut guards)?;
+        self.plan.guard_review(p,&mut guards)?;
         self.state(false)?;
         crate::session::environment::check_private()?;
         // The directory, including an empty one from an interrupted reservation, is
@@ -782,7 +812,7 @@ impl Reader {
         {
             return None;
         }
-        tool(name)
+        if self.p.actions.as_ref()?.review().is_some() {action_schema(name,true)} else {tool(name)}
     }
     pub(crate) fn action_status(&self) -> Option<Value> {
         let a = self.p.actions.as_ref()?;
@@ -790,6 +820,7 @@ impl Reader {
             let mut status = json!({"configured":true,"artificialFileDB":true,"readOnly":false,"durable_status_tool":STATUS,
  "tools":[crate::CAPTURE,LOCK,SAVE,COMMIT,STATUS],"objectUuid":self.p.targets[0].object_uuid,
  "captureId":a.lock_id,"saveId":c.save_id,"commitId":c.commit_id,"sourceSha256":c.next_sha256,"comment":c.comment,"automaticRetry":false,"commitEnabled":true});
+            if let Some(review)=a.review() {status["formPlan"]=review.identity();}
             if let Some(peer) = &a.receive {
                 status["tools"] = json!([crate::CAPTURE, LOCK, SAVE, COMMIT, GET, STATUS]);
                 status["getId"] = json!(peer.get_id);
