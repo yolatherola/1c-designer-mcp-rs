@@ -8,7 +8,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const DRIFT: &str = "PREPARED_SAVED_DRIFT";
 
-struct Inputs {
+pub(super) struct Inputs {
     files: Vec<(File, String, bool)>,
     dirs: Vec<(PathBuf, File)>,
     exact: BTreeMap<PathBuf, BTreeSet<OsString>>,
@@ -74,7 +74,7 @@ impl Inputs {
             exact,
         })
     }
-    fn check(&self, root: &Path) -> Check<()> {
+    pub(super) fn check(&self, root: &Path) -> Check<()> {
         local(root)?;
         for (path, dir) in &self.dirs {
             let m = dir.metadata().map_err(|_| DRIFT)?;
@@ -121,18 +121,13 @@ impl Inputs {
 }
 
 impl Reader {
-    pub(super) fn saved_page(&self, id: &str, main: bool) -> Check<Value> {
+    pub(super) fn saved_inputs(&self, ready: &Value) -> Check<Inputs> {
         let f = &self.fixture;
         let seed = &f.seed;
-        need(
-            self.modules && seed.grants.get(id).is_some(),
-            "APPLIED_SCOPE",
-        )?;
         let root = &f.root;
-        let ready = pin_json(&root.join(PREPARED), &self.pin)?;
         let stand = field(&seed.install, "stand")?;
         let mut pins = seed.assets.clone();
-        extend(&mut pins, stand, &ready)?;
+        extend(&mut pins, stand, ready)?;
         for (key, value) in manifest(&ready["files"], 30)? {
             need(
                 pins.insert(format!("build/{stand}/baseline/{key}"), value)
@@ -145,12 +140,24 @@ impl Reader {
                 && pins.insert(PREPARED.into(), self.pin.clone()).is_none(),
             DRIFT,
         )?;
-        let batch = Inputs::open(
+        Inputs::open(
             root,
             &pins,
             &[seed.dir.join("seed"), seed.dir.join("baseline")],
             &STEPS.map(|step| format!("build/{stand}/{step}.json")),
+        )
+    }
+
+    pub(super) fn saved_page(&self, id: &str, main: bool) -> Check<Value> {
+        let f = &self.fixture;
+        let seed = &f.seed;
+        need(
+            self.modules && seed.grants.get(id).is_some(),
+            "APPLIED_SCOPE",
         )?;
+        let root = &f.root;
+        let ready = pin_json(&root.join(PREPARED), &self.pin)?;
+        let batch = self.saved_inputs(&ready)?;
         let _dir = directory(&seed.dir.join("database"))?;
         let verify = || -> Check<()> {
             batch.check(root)?;

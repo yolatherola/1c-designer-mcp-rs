@@ -308,13 +308,7 @@ impl Seed {
         self.module_with_check(db, id, main, |_| Ok(()))
     }
 
-    pub(super) fn module_with_check(
-        &self,
-        db: [u64; 2],
-        id: &str,
-        main: Option<bool>,
-        check: impl FnOnce(&File) -> Check<()>,
-    ) -> Check<Value> {
+    pub(super) fn module_target(&self, id: &str) -> Check<crate::storage::Module<'_>> {
         let grant = self.grants.get(id).ok_or("APPLIED_SCOPE")?;
         let spec = self
             .targets
@@ -327,12 +321,22 @@ impl Seed {
             spec["kind"] == grant["kind"] && spec["model"] == grant["form_type"],
             "SOURCE_GRANTS",
         )?;
-        let target = crate::storage::Module {
+        Ok(crate::storage::Module {
             kind: field(spec, "kind")?,
             model: spec["model"].as_str(),
             full: field(spec, "name")?,
             expected: field(grant, "initial")?,
-        };
+        })
+    }
+
+    pub(super) fn module_with_check(
+        &self,
+        db: [u64; 2],
+        id: &str,
+        main: Option<bool>,
+        check: impl FnOnce(&File) -> Check<()>,
+    ) -> Check<Value> {
+        let target = self.module_target(id)?;
         let file = database(&self.dir.join("database/1Cv8.1CD"), db, true)?;
         crate::profile::with_held(file, |held| {
             let body = crate::storage::selected_source(held, id, PLATFORM, Some(target), main)?;

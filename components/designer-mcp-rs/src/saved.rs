@@ -32,6 +32,7 @@ fn unknown(code: &str) -> bool {
     matches!(
         code,
         UNKNOWN | crate::repository::actions::UNKNOWN | "SAVED_UNKNOWN_RETAIN"
+            | "SAVED_APPLICATION_UNKNOWN"
     )
 }
 const MAX: u64 = (1 << 53) - 1;
@@ -47,8 +48,8 @@ fn schema(name: &str) -> Option<(&'static str, Value)> {
         SLICE => {
             "Read raw Unicode code points including BOM and CRLF. Pin the source hash for continuation."
         }
-        SEARCH => "Search observed symbols only. No implicit source read.",
-        CONTEXT => "Get direct calls. Optional incoming searches fresh observed modules for qualified calls to a unique common-module export. No new read or semantic resolution.",
+        SEARCH => "Search observed symbols only. The applied profile rereads sources for integrity without expanding the index.",
+        CONTEXT => "Get direct calls. Optional incoming searches fresh observations for qualified calls to a unique common-module export. The applied profile rechecks source integrity. No semantic resolution.",
         REFRESH => "Refresh up to four stale observations, or explicitly recheck one to four pinned observations in this binding.",
         CLOSE => "Retire only the exact saved binding, dropping all observations.",
         _ => return None,
@@ -159,6 +160,7 @@ fn validate(name: &str, args: &Value) -> Check<()> {
 
 enum Db {
     Committed(Box<crate::repository::Reader>),
+    Applied(Box<prepare::change::deployment::Applied>),
     Prepared(prepare::Reader),
     Verified(after::Reader),
     #[cfg(test)]
@@ -168,6 +170,7 @@ impl Db {
     fn identity(&self) -> Check<(String, Value)> {
         match self {
             Self::Prepared(p) => p.saved_identity(),
+            Self::Applied(p) => p.identity(),
             Self::Committed(p) => p.committed_identity(),
             Self::Verified(p) => p.saved_identity(),
             #[cfg(test)]
@@ -177,6 +180,7 @@ impl Db {
     fn read(&self, id: &str, main: bool) -> Check<Value> {
         match self {
             Self::Prepared(p) => p.module_source(id, Some(main)),
+            Self::Applied(p) => p.read(id, main),
             Self::Committed(p) => p.committed_source(id, main),
             Self::Verified(p) => p.module_source(id, Some(main)),
             #[cfg(test)]
@@ -303,6 +307,8 @@ impl Reader {
         old.extend_from_slice(rest);
         let db = if mode == "--prepared-modules" {
             Db::Prepared(prepare::Reader::open(&old)?)
+        } else if mode == "--applied-modules" {
+            Db::Applied(Box::new(prepare::change::deployment::Applied::open(&old)?))
         } else if mode == "--committed-module" {
             old[0] = "--repository-change".into();
             Db::Committed(Box::new(crate::repository::Reader::open(&old)?))
@@ -366,6 +372,13 @@ impl Reader {
             v["native_install_performed"] = json!(false);
             v["native_binding_verified"] = json!(false);
             v["writer_authorized"] = json!(false);
+            if matches!(self.db, Db::Applied(_)) && !matches!(name, HEALTH | CLOSE) {
+                v["application_verified"] = json!(true);
+                v["source_read_performed"] = json!(true);
+                if v.get("incoming").is_some_and(Value::is_object) {
+                    v["incoming"]["source_read_performed"] = json!(true);
+                }
+            }
             need(
                 serde_json::to_vec(&v).is_ok_and(|b| b.len() <= RESPONSE),
                 "SAVED_RESPONSE_LIMIT",
@@ -461,6 +474,22 @@ impl Reader {
                 "SAVED_TARGET",
             )?;
         }
+        // A valid in-memory index cannot substitute for a still-valid
+        // application receipt and current bytes of its observed modules.
+        let t = if let Db::Applied(reader) = &self.db {
+            if matches!(name, SEARCH | CONTEXT | REFRESH) {
+                let observed: Vec<_> = s.records.iter()
+                    .filter(|r| !r.digest.is_empty())
+                    .map(|r| (r.id.as_str(),r.digest.as_str())).collect();
+                if let Err(code) = reader.recheck(&observed, self.domain == "main_saved") {
+                    s.until = 0.;
+                    s.records.clear();
+                    return Err(code);
+                }
+            }
+            now()?
+        } else { t };
+        need(t < s.until, STALE)?;
         let mut out = match name {
             OBSERVE | SLICE => self.obtain(s, id, if name == SLICE { Some(a) } else { None })?,
             SEARCH | CONTEXT => {

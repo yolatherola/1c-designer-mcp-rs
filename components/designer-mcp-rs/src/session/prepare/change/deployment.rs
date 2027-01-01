@@ -3,6 +3,8 @@
 //! are read through Designer. Application requires a separate opt-in mode.
 //! Neither mode supports a repository.
 mod apply;
+mod applied;
+pub(crate) use applied::Applied;
 pub(crate) use apply::{APPLY, application_tool};
 use super::{held, metadata, hash, write_once};
 use super::super::*;

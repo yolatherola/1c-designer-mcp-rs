@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Контекст после обновления / Context after a group update
+
+В `--saved-modules` добавлен профиль `--applied-modules`. Он проверяет результат применения и актуальные тексты перед чтением или поиском. На учебной FileDB 8.3.18 x86 проверены оба источника для 13 модулей. Тесты аргументов и привязки квитанции работают без 1С.
+
+Use `--saved-modules` with `--applied-modules` to read or search after a verified group update. The reader checks the application receipt and current source bytes. Both saved views were tested for 13 modules on an isolated 8.3.18 x86 FileDB. Argument and receipt binding tests run without 1C.
+
 ### Применение группы модулей / Apply a module group
 
 В профиле `rust-module-deployment-v2` команда `apply_mixed_package` сохраняет выбранные тела BSL и отдельно обновляет БД на собственном учебном стенде. Нужны оба разрешения. Проверены два модуля на 8.3.18 x86. Профиль v1 остаётся доступным только для подготовки. Для проверки результата используйте `mixed_package_status` с ключом применения.
