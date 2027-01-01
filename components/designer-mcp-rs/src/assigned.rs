@@ -2,6 +2,8 @@
 //! This library never chooses a helper executable or opens an editor.
 //! The caller owns the server Child and supplies its trusted helper factory.
 use crate::sha256;
+mod preflight;
+pub use preflight::{Expected, Preflight};
 mod session;
 pub use session::{Handoff, Session};
 use serde_json::{Value, json};

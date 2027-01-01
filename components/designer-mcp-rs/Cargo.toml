@@ -23,3 +23,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 [profile.release]
 strip = "symbols"
+
+# Keep the Windows GNU test binary below the normal runtime image limit.
+[profile.test]
+debug = "line-tables-only"

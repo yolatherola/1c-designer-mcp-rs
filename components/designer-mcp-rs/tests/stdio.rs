@@ -51,6 +51,19 @@ fn preparation_never_accepts_arbitrary_commands_or_a_missing_pin() {
         }
     }
 }
+#[test]
+fn plan_cannot_take_a_launch_request_or_omit_a_pin() {
+    for mode in ["--plan-assigned-bootstrap", "--check-assigned-bootstrap", "--check-owned-bootstrap"] {
+        for args in [
+            vec!["install.json", "--sha256", "bad"],
+            vec!["install.json", "--sha256", "a", "--prepared", "b", "--assigned-stdio"],
+        ] {
+            let out = command().arg(mode).args(args).output().unwrap();
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("BOOTSTRAP_ARGS"));
+        }
+    }
+}
 struct Client {
     child: Child,
     out: BufReader<ChildStdout>,
@@ -427,8 +440,14 @@ impl InstalledServer {
 
 impl Drop for InstalledServer {
     fn drop(&mut self) {
-        fs::remove_file(self.dir.join("designer-mcp.exe")).unwrap();
-        fs::remove_dir(&self.dir).unwrap();
+        let removed = fs::remove_file(self.dir.join("designer-mcp.exe"))
+            .and_then(|_| fs::remove_dir(&self.dir));
+        if let Err(error) = removed {
+            if !std::thread::panicking() {
+                panic!("test server cleanup failed: {error}");
+            }
+            eprintln!("retained test server in {:?}: {error}", self.dir);
+        }
     }
 }
 

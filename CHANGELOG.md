@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка состава до старта / Pre-launch scope verification
+
+`--plan-assigned-bootstrap` за один вызов проверяет набор из 13 модулей и возвращает состав вместе с контрольной суммой допуска. Клиент на Windows сверяет ответ через `assigned::Preflight::verify`. Тесты работают из чистого клона. Для проверки реальной установки требуется подготовленная учебная база 8.3.18.1208 x86. Работа с открытым редактором 8.3.27.1859 x64 пока не подтверждена.
+
+The new check returns the same targets used for the approval. The Rust client verifies the complete response against independent owner inputs. The command starts neither a helper nor an editor. The synthetic test needs no 1C installation.
+
 ### Версия файлового хранилища / Local repository head
 
 В режиме `--repository-head` Rust читает последнюю версию закрытого учебного хранилища. Для повторного запроса доступен сохранённый результат. Журнал можно проверить из чистого клона. Для чтения настоящих файлов нужен отдельный стенд 8.3.18.1208 x86. Проверка 8.3.27.1859 x64 остаётся открытой.

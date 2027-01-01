@@ -116,10 +116,17 @@ pub(crate) fn check(args: &[OsString]) -> Check<Value> {
     let [cmd, path, tag, seal, other, prepared] = args else {
         return Err("BOOTSTRAP_ARGS");
     };
-    let assigned = cmd == "--check-assigned-bootstrap";
+    let detailed = cmd == "--plan-assigned-bootstrap";
+    let assigned = detailed || cmd == "--check-assigned-bootstrap";
     need((assigned || cmd == "--check-owned-bootstrap") && tag == "--sha256" && other == "--prepared",
         "BOOTSTRAP_ARGS")?;
-    Ok(Plan::open(Path::new(path), seal.to_str().ok_or("BOOTSTRAP_PIN")?, prepared, assigned)?.report)
+    let plan = Plan::open(Path::new(path), seal.to_str().ok_or("BOOTSTRAP_PIN")?, prepared, assigned)?;
+    if detailed {
+        // The exact sources that entered the approval. No second read or
+        // second process between deriving the targets and checking the plan.
+        return Ok(json!({"check":plan.report,"targets":plan.profile["targets"]}));
+    }
+    Ok(plan.report)
 }
 
 fn intent(guard: &str, seal: &str, prepared: &str) -> Check<Value> {
@@ -229,9 +236,78 @@ mod tests {
         assert_eq!(check(&args), Err("BOOTSTRAP_PATH"));
         args[0] = "--check-assigned-bootstrap".into();
         assert_eq!(check(&args), Err("BOOTSTRAP_PATH"));
+        args[0] = "--plan-assigned-bootstrap".into();
+        assert_eq!(check(&args), Err("BOOTSTRAP_PATH"));
+        let mut extra = args.to_vec();
+        extra.push("--start".into());
+        assert_eq!(check(&extra), Err("BOOTSTRAP_ARGS"));
         args[4] = "--pid".into();
         assert_eq!(check(&args), Err("BOOTSTRAP_ARGS"));
         assert_eq!(check(&args[..5]), Err("BOOTSTRAP_ARGS"));
+    }
+
+    #[test]
+    fn verify_assigned_plan_before_launch() {
+        use designer_mcp::assigned::{Expected, Pins, Preflight};
+        let root = Path::new(r"C:\lab\example");
+        let platform = Path::new(r"C:\lab\example.exe");
+        let (server, seal, prepared) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let (owner, library) = ("d".repeat(64), "e".repeat(64));
+        let command = sha256(b"example");
+        let database = [5, 17];
+        let mut targets = json!({});
+        for i in 0..13 {
+            targets[i.to_string()] = json!({"initial":i,"kind":"example"});
+        }
+        let profile = json!({"root":root,"seal":seal,"prepared":prepared,"owner":owner,
+            "library":library,"targets":targets,"rust_coordinator":true});
+        let approval = approval_pin(&profile, &server, &json!(database), platform, &json!(command));
+        let output = json!({"check":{"status":"checked","approval":approval,"targets":13,
+            "saved_files":30,"started":false,"command_digest":command},"targets":targets});
+        let target_pin = sha256(targets.to_string().as_bytes());
+        let expected = || Expected {
+            pins: Pins { executable:&server, installation:&seal, prepared:&prepared },
+            root, platform, database, owner:&owner, library:&library, command:&command, targets:&target_pin,
+        };
+        let good = format!("{output}\n");
+        for line in [&good, &format!("{output}\r\n")] {
+            let plan = Preflight::verify(line.as_bytes(), &expected()).unwrap();
+            assert_eq!(plan.approval(), approval);
+            assert_eq!(plan.targets(), &targets);
+        }
+        for i in 0..11 {
+            let mut other = expected();
+            match i {
+                0 => other.pins.installation = &server,
+                1 => other.pins.prepared = &server,
+                2 => other.pins.executable = &prepared,
+                3 => other.root = platform,
+                4 => other.platform = root,
+                5 => other.database[1] += 1,
+                6 => other.owner = &server,
+                7 => other.library = &server,
+                8 => other.command = &server,
+                9 => other.targets = &server,
+                _ => other.root = Path::new("relative"),
+            }
+            assert!(Preflight::verify(good.as_bytes(), &other).is_err());
+        }
+        for (path, value) in [
+            ("/check/started",json!(true)), ("/check/approval",json!(server)),
+            ("/check/command_digest",json!(server)), ("/check/status",json!("unknown")),
+            ("/check/saved_files",json!(31)), ("/check/targets",json!(12)),
+            ("/targets/0/initial",json!(42)),
+        ] {
+            let mut changed = output.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(Preflight::verify(format!("{changed}\n").as_bytes(), &expected()).is_err());
+        }
+        for invalid in [output.to_string(), format!("{good}{good}"),
+            good.replace("\"started\":false", "\"started\":true,\"started\":false"),
+            good.replace("\"started\":false", "\"started\":false,\"other\":null"),
+            "x".repeat(65537)] {
+            assert!(Preflight::verify(invalid.as_bytes(), &expected()).is_err());
+        }
     }
 
     #[test]
