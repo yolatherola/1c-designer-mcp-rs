@@ -450,6 +450,151 @@ fn placement_refuses_traversal_overlap_duplicate_pin_and_hard_link() {
     m.finish();
 }
 
+const RECHECK: &str = "reconcile_saved_report";
+const MISMATCH: &str = "REPORT_SAVED_PARENT_MISMATCH";
+
+fn snapshot(c: &Case) -> Files {
+    let mut files = c.before.clone();
+    files.insert(CONF.into(),xml("Configuration","Учебная",1,"","<Report>Пример</Report>"));
+    files
+}
+
+fn sample_uuid(id: u8) -> String {
+    let text = xml("Configuration","Учебная",id,"","");
+    let doc = roxmltree::Document::parse(&text).unwrap();
+    doc.root_element().first_element_child().unwrap().attribute("uuid").unwrap().into()
+}
+
+fn independent(c: &Case, files: &Files) -> Value {
+    let mut p = c.prepare();
+    p["savedParent"] = json!({"root":"artifacts/current",
+        "configurationUuid":sample_uuid(1),
+        "files":c.package("current",files)});
+    p
+}
+
+#[test]
+fn registered_parent_survives_stale_dump_index_and_excludes_root_and_templates() {
+    let c = Case::new(false);
+    let p = independent(&c,&snapshot(&c));
+    fs::write(c.dir.join("artifacts/ConfigDumpInfo.xml"),"<ConfigDumpInfo/>").unwrap();
+    let mut m = Client::start(&mut c.launcher(p));
+    let list = m.rpc("tools/list",json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(),4);
+    let tool = tools.iter().find(|t| t["name"] == RECHECK).unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"],true);
+    let row = m.call(PLAN,c.request.clone(),false);
+    let plan = &row["plan"];
+    assert_eq!(plan["repositoryObjects"],json!(["Report.Пример"]));
+    assert_eq!(plan["rootPermission"],false);
+    assert_eq!(plan["changedFiles"],json!(c.saved.keys().collect::<Vec<_>>()));
+    assert_eq!(plan["members"].as_object().unwrap().len(),2);
+    let args = json!({"objectName":"Report.Пример","sourcePlanOperationId":row["operationId"],
+        "sourceFingerprint":row["fingerprint"]});
+    let proof = m.call(RECHECK,args.clone(),false);
+    assert_eq!(proof["savedParent"],plan["savedParent"]);
+    assert_eq!(proof["savedParent"]["objectUuid"],plan["members"]["Report.Пример"]);
+    assert_eq!(proof["savedParent"]["registered"],true);
+    assert_eq!(proof["savedParent"]["newFormDeclared"],false);
+    assert_eq!(proof["savedParent"]["liveVerified"],false);
+    for flag in ["captureAuthorized","commitAuthorized","writeAuthorized"] {
+        assert_eq!(proof[flag],false);
+    }
+    for (field,bad) in [("objectName",FORM.to_string()),("sourcePlanOperationId","a".repeat(32)),
+        ("sourceFingerprint","a".repeat(64)),("another","x".into())] {
+        let mut wrong = args.clone();
+        wrong[field] = json!(bad);
+        assert_eq!(m.call(RECHECK,wrong,true)["code"],STALE);
+    }
+    let id = json!({"operationId":row["operationId"]});
+    assert_eq!(m.call(REQUIRE,id.clone(),false)["repositoryObjects"],plan["repositoryObjects"]);
+    let path = c.dir.join("artifacts/current").join(MODULE);
+    fs::write(&path,"// late change").unwrap();
+    assert_eq!(m.call(RECHECK,args.clone(),true)["code"],DRIFT);
+    fs::write(&path,&c.before[MODULE]).unwrap();
+    assert_eq!(m.call(REQUIRE,id,true)["code"],STALE);
+    assert_eq!(m.call(RECHECK,args,true)["code"],STALE);
+    m.finish();
+}
+
+#[test]
+fn independently_pinned_parent_must_be_registered_and_unchanged() {
+    let c = Case::new(false);
+    let current = snapshot(&c);
+    let config = &current[CONF];
+    let row = "<Report>Пример</Report>";
+    for (key,value,reason) in [
+        (CONF,config.replace(row,""),MISMATCH),
+        (CONF,config.replace(row,&format!("{row}{row}")),MISMATCH),
+        (CONF,config.replace(row,"<Report>пример</Report>"),MISMATCH),
+        (CONF,xml("Configuration","Учебная",7,"",row),MISMATCH),
+        (OWNER,current[OWNER].replace("Пример","Другой"),MISMATCH),
+        (OWNER,xml("Report","Пример",9,"",""),MISMATCH),
+        (OWNER,c.saved[OWNER].clone(),MISMATCH),
+        (MODULE,"// other owner".into(),MISMATCH),
+        (OWNER,"<broken".into(),"RECONCILE_INVALID_OUTPUT"),
+        (CONF,"<not-metadata/>".into(),"RECONCILE_INVALID_OUTPUT"),
+    ] {
+        let mut changed = current.clone();
+        changed.insert(key.to_owned(),value);
+        let mut m = Client::start(&mut c.launcher(independent(&c,&changed)));
+        let failure = m.call(PLAN,c.request.clone(),true);
+        assert_eq!(failure["code"],reason);
+        assert_eq!(failure["captureAuthorized"],false);
+        assert_eq!(failure["commitAuthorized"],false);
+        assert!(failure["plan"].is_null());
+        m.finish();
+    }
+}
+
+#[test]
+fn parent_evidence_rejects_reused_identity_unchanged_module_and_dangling_default() {
+    for duplicate in [2,3] {
+        let c = Case::new(false);
+        let mut current = snapshot(&c);
+        current.insert(CONF.into(),xml("Configuration","Учебная",duplicate,"","<Report>Пример</Report>"));
+        let mut p = independent(&c,&current);
+        p["savedParent"]["configurationUuid"] = json!(sample_uuid(duplicate));
+        let mut m = Client::start(&mut c.launcher(p));
+        assert_eq!(m.call(PLAN,c.request.clone(),true)["code"],MISMATCH);
+        m.finish();
+    }
+    let mut c = Case::new(false);
+    c.saved.insert(MODULE.into(),c.before[MODULE].clone());
+    let mut m = Client::start(&mut c.launcher(independent(&c,&snapshot(&c))));
+    assert_eq!(m.call(PLAN,c.request.clone(),true)["code"],MISMATCH);
+    m.finish();
+    let mut c = Case::new(false);
+    let dangling = c.before[OWNER].replace("<DefaultForm/>",&format!("<DefaultForm>{FORM}</DefaultForm>"));
+    c.before.insert(OWNER.into(),dangling);
+    let mut m = Client::start(&mut c.launcher(independent(&c,&snapshot(&c))));
+    assert_eq!(m.call(PLAN,c.request.clone(),true)["code"],MISMATCH);
+    m.finish();
+}
+
+#[test]
+fn saved_parent_cannot_be_downgraded_or_changed_before_capture_requirements() {
+    let c = Case::new(false);
+    let p = independent(&c,&snapshot(&c));
+    for (key,value) in [("allowRoot",json!(true)),("savedParent",Value::Null)] {
+        let mut bad = p.clone();
+        bad[key] = value;
+        assert!(!c.launcher(bad).output().unwrap().status.success());
+    }
+    for path in ["artifacts/BEFORE","artifacts/saved/child","artifacts/../alias"] {
+        let mut bad = p.clone();
+        bad["savedParent"]["root"] = json!(path);
+        assert!(!c.launcher(bad).output().unwrap().status.success());
+    }
+    let mut m = Client::start(&mut c.launcher(p));
+    let row = m.call(PLAN,c.request.clone(),false);
+    fs::write(c.dir.join("artifacts/current/extra.xml"),"<Extra/>").unwrap();
+    let id = json!({"operationId":row["operationId"]});
+    assert_eq!(m.call(REQUIRE,id,true)["code"],DRIFT);
+    m.finish();
+}
+
 #[test]
 fn placement_empty_child_list_and_no_previous_default_are_supported() {
     let mut c = Case::new(false);

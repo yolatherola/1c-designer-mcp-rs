@@ -217,6 +217,9 @@ impl Binding {
         }
         freeze(&reader.before,&mut guards)?;
         freeze(&reader.saved,&mut guards)?;
+        if let Some(source) = &reader.saved_parent {
+            freeze(&source.package,&mut guards)?;
+        }
         crate::platform::pilot_image(&grant.platform_exe)?;
         let owner = read(&self.root.join("owner.json"))?;
         let pid = owner["pid"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or(OWNER)?;

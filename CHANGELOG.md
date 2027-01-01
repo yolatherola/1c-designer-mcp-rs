@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Регистрация отчёта перед добавлением формы / Report registration before adding a form
+
+- Добавлена проверка отдельного снимка `savedParent` в плане из пяти файлов. Отсутствие новой формы ожидаемо. Повреждённое описание, расхождение UUID и лишние файлы блокируют план.
+- Added `reconcile_saved_report` for explicitly pinned parent snapshots. A stale dump index cannot expand the capture list to the configuration root.
+
 ### Чтение после изменения разметки / Reading after a layout-only edit
 
 - Исправлен ложный отказ `SAVED_PAIR_DRIFT` при чтении одинакового BSL после помещения формы по плану. Сверяются оба полных ресурса формы и подтверждение изменения разметки. Проверка на двух учебных парах требует 1С 8.3.18 x86 при создании стенда.

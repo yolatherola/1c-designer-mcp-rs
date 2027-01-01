@@ -20,7 +20,10 @@ pub const OPERATION: &str = "operation_status";
 pub const LOCK: &str = "capture_repository_object";
 pub const SAVE: &str = "save_prepared_sources";
 const REQUIREMENTS: &str = "capture_requirements";
-pub const TOOLS: [&str; 2] = [PLAN, REQUIREMENTS];
+pub const RECONCILE: &str = "reconcile_saved_report";
+pub const TOOLS: [&str; 3] = [PLAN, REQUIREMENTS, RECONCILE];
+const INVALID: &str = "RECONCILE_INVALID_OUTPUT";
+const MISMATCH: &str = "REPORT_SAVED_PARENT_MISMATCH";
 const PROFILE: &str = "REPORT_PLACEMENT_PROFILE_REJECTED";
 const SCOPE: &str = "REPOSITORY_COMMIT_REPORT_SCOPE_REJECTED";
 const ROOT: &str = "REPOSITORY_COMMIT_ROOT_PERMISSION_REQUIRED";
@@ -36,6 +39,12 @@ pub fn tool(name: &str) -> Option<Tool> {
         return version::commit::tool(name);
     }
     let (key, message, schema) = match name {
+        RECONCILE => (RECONCILE, "Recheck the registered report and its module against a separately pinned saved snapshot. No live access or capture permission.",
+            json!({"type":"object","additionalProperties":false,
+                "required":["sourcePlanOperationId","sourceFingerprint","objectName"],"properties":{
+                    "sourcePlanOperationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+                    "sourceFingerprint":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "objectName":{"type":"string","maxLength":135}}})),
         PREPARE => (PREPARE, "Recheck the sealed report, prior version, owner and saved lab resources. Process-local preparation only. No commit permission.",
             json!({"type":"object","additionalProperties":false,
                 "required":["sourcePlanOperationId","sourceFingerprint"],"properties":{
@@ -76,12 +85,32 @@ struct Entry {
 struct Profile {
     schema_version: u32,
     history: Option<version::Binding>,
+    #[serde(default, deserialize_with = "saved_parent")]
+    saved_parent: Option<ParentSource>,
     before_root: String,
     saved_root: String,
     before: Vec<Entry>,
     saved: Vec<Entry>,
     #[serde(default)]
     allow_root: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ParentSource {
+    root: String,
+    configuration_uuid: String,
+    files: Vec<Entry>,
+}
+
+// An explicit null must not downgrade an independently sourced plan.
+fn saved_parent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ParentSource>, D::Error> {
+    ParentSource::deserialize(d).map(Some)
+}
+
+struct Parent {
+    configuration_uuid: String,
+    package: Package,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +220,7 @@ struct State {
 pub struct Reader {
     path: PathBuf,
     pin: String,
+    saved_parent: Option<Parent>,
     before: Package,
     saved: Package,
     labels: (String, String),
@@ -217,7 +247,18 @@ impl Reader {
         if let Some(history) = &p.history {
             history.validate()?;
         }
+        let saved_parent = if let Some(parent) = p.saved_parent {
+            let path = PathBuf::from(parent.root.to_lowercase());
+            need(!p.allow_root && crate::profile::uuid(&parent.configuration_uuid)
+                && [&a,&b].iter().all(|other| !path.starts_with(other) && !other.starts_with(&path))
+                && p.history.as_ref().is_none_or(|h| h.matches_parent(&parent.configuration_uuid)),
+                PROFILE)?;
+            let package = Package::new(directory(root,&parent.root)?,parent.files)?;
+            need(package.pins.len() == 3 && package.pins.contains_key("Configuration.xml"),PROFILE)?;
+            Some(Parent { configuration_uuid:parent.configuration_uuid, package })
+        } else { None };
         Ok(Self {
+            saved_parent,
             history: p.history,
             path, pin, before: Package::new(first, p.before)?, saved: Package::new(second, p.saved)?,
             labels: (p.before_root, p.saved_root), allow_root: p.allow_root, state: Mutex::default(),
@@ -237,7 +278,7 @@ impl Reader {
             if self.can_stage() {
                 xml::content::preflight(&saved)?;
             }
-            let plan = json!({
+            let mut plan = json!({
                 "kind":"report-placement-plan","placementOnly":true,"durable":false,
                 "repositoryObjects":[parent],"members":members,"rootPermission":root,
                 "beforeRoot":req.before_root,"savedRoot":req.saved_root,
@@ -245,6 +286,19 @@ impl Reader {
                 "changedFiles":self.saved.pins.keys().collect::<Vec<_>>(),
                 "captureAuthorized":false,"commitAuthorized":false
             });
+            if let Some(source) = &self.saved_parent {
+                need(!root && !req.confirmed_root_permission,SCOPE)?;
+                let current = source.package.load()?;
+                let report_uuid = members.get(&parent).ok_or(SCOPE)?;
+                need(!members.values().any(|id| id == &source.configuration_uuid),MISMATCH)?;
+                xml::reconcile(&current,&before,&saved,&parent,report_uuid,&source.configuration_uuid)?;
+                plan["savedParent"] = json!({
+                    "objectName":parent,"objectUuid":report_uuid,"configurationUuid":source.configuration_uuid,
+                    "sourceHashes":source.package.pins,"registered":true,"newFormDeclared":false,
+                    "snapshotOnly":true,"liveVerified":false
+                });
+                source.package.inventory()?;
+            }
             let fingerprint = sha256(&serde_json::to_vec(&plan).map_err(|_| SCOPE)?);
             self.before.inventory()?;
             self.saved.inventory()?;
@@ -265,6 +319,17 @@ impl Reader {
                 need(stored.fingerprint == fingerprint, DRIFT)?;
                 Ok(json!({"state":"Succeeded","operationId":stored.id,"fingerprint":fingerprint,
                     "plan":plan,"diagnosticCode":null,"message":null}))
+            }
+            RECONCILE if self.has_saved_parent() => {
+                let stored = slot.as_ref().ok_or(STALE)?;
+                need(args == json!({"sourcePlanOperationId":stored.id,
+                    "sourceFingerprint":stored.fingerprint,"objectName":stored.parent}),STALE)?;
+                let (plan,fingerprint,parent) = self.inspect(&stored.request)?;
+                need(fingerprint == stored.fingerprint && parent == stored.parent,DRIFT)?;
+                Ok(json!({"state":"Succeeded","sourcePlanOperationId":stored.id,
+                    "sourceFingerprint":fingerprint,"savedParent":plan["savedParent"],
+                    "localOnly":true,"captureAuthorized":false,"commitAuthorized":false,
+                    "writeAuthorized":false,"diagnosticCode":null}))
             }
             REQUIREMENTS => {
                 let stored = slot.as_mut().ok_or(STALE)?;
@@ -324,6 +389,10 @@ impl Reader {
         }
     }
 
+    pub fn has_saved_parent(&self) -> bool {
+        self.saved_parent.is_some()
+    }
+
     pub fn has_history(&self) -> bool {
         self.history.is_some() && !self.can_stage()
     }
@@ -343,6 +412,9 @@ impl Reader {
     pub fn status(&self) -> Value {
         let held = self.state.try_lock().map(|s| s.close_unknown).unwrap_or(true);
         let mut tools = TOOLS.to_vec();
+        if !self.has_saved_parent() {
+            tools.retain(|name| *name != RECONCILE);
+        }
         if self.has_history() {
             tools.push(VERIFY);
         }

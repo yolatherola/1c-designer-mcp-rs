@@ -469,6 +469,7 @@ impl ServerHandler for Server {
         }
         if let Some(ReadProfile::Placement(reader)) = &self.profile && name != STATUS {
             if name == placement::COMMIT && !reader.can_commit()
+                || name == placement::RECONCILE && !reader.has_saved_parent()
                 || name == placement::OPERATION && !reader.can_commit() && !reader.can_stage()
                 || matches!(name,placement::LOCK | placement::SAVE) && !reader.can_stage()
                 || name == placement::VERIFY && !reader.has_history()

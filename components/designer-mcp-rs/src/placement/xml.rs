@@ -115,6 +115,50 @@ fn compare(before: &Document, saved: &Document, owner: &str, registration: &str,
     same(before.root(), saved.root(), &skip_before, &skip_saved, 0)
 }
 
+// inspect() has already established the one allowed registration delta.
+// Match the exact pre-change report files, independently of any dump index.
+pub(super) fn reconcile(current: &Files, before: &Files, saved: &Files,
+    parent: &str, report_uuid: &str, root_uuid: &str) -> Check<()> {
+    use super::{INVALID, MISMATCH};
+    let report = parent.strip_prefix("Report.").ok_or(SCOPE)?;
+    let descriptor = format!("Reports/{report}.xml");
+    let module = format!("Reports/{report}/Ext/ObjectModule.bsl");
+    need(current.len() == 3 && current.contains_key(&descriptor) && current.contains_key(&module),MISMATCH)?;
+    let read = || -> Check<bool> {
+        let config = document(current,"Configuration.xml")?;
+        let root = object(&config,"Configuration")?;
+        need(name(text(one(one(root,"Properties")?,"Name")?)?),SCOPE)?;
+        let entries = one(root,"ChildObjects")?;
+        let mut registered = false;
+        let folded = report.to_lowercase();
+        for item in entries.children().filter(|n| n.is_element() && n.tag_name().name() == "Report") {
+            let label = text(item)?;
+            need(item.has_tag_name((MD,"Report")) && item.attributes().len() == 0 && name(label),SCOPE)?;
+            if label.to_lowercase() == folded {
+                if label != report || registered {
+                    return Ok(false);
+                }
+                registered = true;
+            }
+        }
+        let doc = document(current,&descriptor)?;
+        let owner = object(&doc,"Report")?;
+        let props = one(owner,"Properties")?;
+        let label = text(one(props,"Name")?)?;
+        need(name(label),SCOPE)?;
+        // This profile adds the first form. Do not repair a dangling default.
+        if optional(props,"DefaultForm")?.is_some_and(|node| node.has_children()) {
+            return Ok(false);
+        }
+        Ok(registered && label == report
+            && owner.attribute("uuid").ok_or(SCOPE)?.eq_ignore_ascii_case(report_uuid)
+            && root.attribute("uuid").ok_or(SCOPE)?.eq_ignore_ascii_case(root_uuid))
+    };
+    need(read().map_err(|_|INVALID)?
+        && before.iter().all(|(path,bytes)| current.get(path) == Some(bytes))
+        && current.get(&module) != saved.get(&module),MISMATCH)
+}
+
 pub(super) fn configuration(files: &Files) -> Check<String> {
     let doc = document(files, "Configuration.xml")?;
     let cfg = object(&doc, "Configuration")?;

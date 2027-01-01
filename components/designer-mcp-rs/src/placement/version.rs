@@ -76,6 +76,10 @@ fn report_history_only_omission_enables_unpinned_comparison() {
 }
 
 impl Binding {
+    pub(super) fn matches_parent(&self, root: &str) -> bool {
+        self.version == 3 && self.root_uuid == root
+    }
+
     pub(super) fn can_stage(&self) -> bool {
         self.staging.is_some()
     }
