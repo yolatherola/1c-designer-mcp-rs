@@ -504,17 +504,47 @@ pub(crate) fn repository_pair<R: Read + Seek>(
                 && result["CONFIGSAVE"] == g.saved,
             "SAVED_PAIR_DRIFT",
         )?;
-        need(
-            proof["physicalBytesRead"]
-                .as_u64()
-                .and_then(|b| b.checked_add(g.already_read))
-                .is_some_and(|b| b <= LIMIT as u64),
-            "REPOSITORY_BUDGET",
-        )?;
-        let text = String::from_utf8(body.ok_or("SAVED_PAIR")?).map_err(|_| "UTF8")?;
-        return Ok(json!({"text":text,"range":proof["rangeSha256"],"main":g.main}));
+        return saved_reply(&body.ok_or("SAVED_PAIR")?, &proof, &g);
     }
     Ok(result)
+}
+
+#[test]
+fn saved_pair_preserves_raw_text_and_rejects_the_other_revision() {
+    let saved = "\u{feff}// 🧪\r\nПроцедура Новая()".as_bytes();
+    let applied = "\u{feff}Процедура Новая()".as_bytes();
+    let proof = json!({"physicalBytesRead":10,"rangeSha256":"f".repeat(64)});
+    let mut grant = SavedPair {
+        applied: &hash(applied),
+        saved: &hash(saved),
+        main: true,
+        already_read: LIMIT as u64 - 10,
+    };
+    for (main, right, wrong) in [(true, saved, applied), (false, applied, saved)] {
+        grant.main = main;
+        let reply = saved_reply(right, &proof, &grant).unwrap();
+        assert_eq!(reply["text"].as_str().unwrap().as_bytes(), right);
+        assert_eq!(reply["main"], main);
+        assert_eq!(saved_reply(wrong, &proof, &grant), Err("SAVED_PAIR_DRIFT"));
+    }
+    for used in [LIMIT as u64 - 9, u64::MAX] {
+        grant.already_read = used;
+        assert_eq!(saved_reply(applied, &proof, &grant), Err("REPOSITORY_BUDGET"));
+    }
+}
+
+fn saved_reply(bytes: &[u8], proof: &Value, g: &SavedPair<'_>) -> Check<Value> {
+    need(
+        proof["physicalBytesRead"]
+            .as_u64()
+            .and_then(|b| b.checked_add(g.already_read))
+            .is_some_and(|b| b <= LIMIT as u64),
+        "REPOSITORY_BUDGET",
+    )?;
+    let text = std::str::from_utf8(bytes).map_err(|_| "UTF8")?;
+    let expected = if g.main { g.saved } else { g.applied };
+    need(hash(bytes) == expected, "SAVED_PAIR_DRIFT")?;
+    Ok(json!({"text":text,"range":proof["rangeSha256"],"main":g.main}))
 }
 
 // Derived solely from the pinned source grant. No paths or formats from MCP.

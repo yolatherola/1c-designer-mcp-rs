@@ -70,8 +70,10 @@ fn select<'a>(q: &'a Request<'_>) -> Check<Vec<Member<'a>>> {
 // new form, neither the report nor the configuration root gets a revision.
 pub(crate) fn existing_form<R: Read + Seek>(
     db: &mut R, repo: &mut R, max: u64, scope: &Scope, report: &str, form: &str,
-    pack: &[String;2],
-) -> Check<Value> {
+    pack: &[String;2], source: Option<crate::storage::SavedPair<'_>>,
+) -> Check<(Value, Option<Value>)> {
+    need(source.is_none() || max == 2, SCOPE)?;
+    let mut selected = None;
     need(max == 1 || (max == 2 && !scope.comment.is_empty() && !scope.next.is_empty()), SCOPE)?;
     let mut s = Source::new(repo)?;
     let head = version(&mut s,max,scope.actor,&hash(scope.comment.as_bytes()),None)?;
@@ -117,8 +119,32 @@ pub(crate) fn existing_form<R: Read + Seek>(
         let stored = resources.verify(&mut client,&format!("{}.0",child.uuid),payload)?;
         let text = module_bytes(FORM,&stored)?;
         need(hash(&text)==scope.next, "REPOSITORY_MODULE_DRIFT")?;
+        // Saved sessions independently verify the old applied form against
+        // revision one. A matching module alone cannot authenticate its layout.
+        let mut applied = None;
+        if let Some(grant) = &source {
+            let first = external_row(&ext.by_id,&ext.by_ext,ext.data.len/327,&child,1)?.ok_or(SCOPE)?;
+            let original = external_address(&mut s,&ext.data,first,child.uuid,1)?;
+            let payload = archive(&objects,pack,&original)?;
+            let old = inflate_external(&payload)?;
+            let table = Config::open(&mut client)?;
+            check_saved_names(&table.names,child.uuid,true)?;
+            let marker = format!("\u{feff}{{2,{},}}",scope.root_uuid);
+            need(table.inflate(&mut client,"root",128)? == marker.as_bytes(),"REPORT_SAVED_ROOT")?;
+            compare(&table.inflate(&mut client,child.uuid,65536)?, &descriptor)?;
+            compare(&table.inflate(&mut client,&format!("{}.0",child.uuid),65536)?, &old)?;
+            let original_text = module_bytes(FORM,&old)?;
+            need(hash(&original_text) == grant.applied && grant.applied != grant.saved
+                && grant.saved == scope.next, "SAVED_PAIR_DRIFT")?;
+            need(archive(&objects,pack,&original)? == payload, PACK)?;
+            applied = Some(original_text);
+        }
         resources.finish(None)?;
         let read = client.verify()?;
+        if let Some(grant) = source {
+            let bytes = if grant.main { text.as_slice() } else { applied.as_deref().ok_or(SCOPE)? };
+            selected = Some(crate::storage::saved_reply(bytes, &read, &grant)?);
+        }
         // Physical read counts can vary with packing and are not part of
         // the immutable content digest.
         need(read["physicalBytesRead"].as_u64().is_some_and(|b|b<=1048576),SCOPE)?;
@@ -127,9 +153,9 @@ pub(crate) fn existing_form<R: Read + Seek>(
     } else {Value::Null};
     need(inflate_external(&archive(&objects,pack,&address)?)?==descriptor,PACK)?;
     let ids = if max==2 {vec![scope.module]} else {vec![]};
-    Ok(json!({"version":max,"versionRecordSha256":head,"baseHistorySha256":hash(&base),
+    Ok((json!({"version":max,"versionRecordSha256":head,"baseHistorySha256":hash(&base),
         "newVersionMembers":ids,"historyRows":max+1,"parentUuid":scope.document,
-        "authorAndCommentVerified":max==2,"content":content,"read":s.verify()?}))
+        "authorAndCommentVerified":max==2,"content":content,"read":s.verify()?}), selected))
 }
 
 fn check_row(row: &[u8], m: &Member<'_>, v: u64, revision: u64) -> Check<()> {
@@ -337,7 +363,7 @@ fn check_module(
 }
 
 // Check the pinned table of contents and entry boundaries. Read the selected
-// descriptor only, never the entire pack or the other object payloads.
+// entry only, never the entire pack or other object payloads.
 const PACK: &str = "REPORT_PARENT_PACK";
 
 fn archive_entry<R: Read + Seek>(source: &mut R, index: &[u8], id: &str, address: &[u8]) -> Check<Vec<u8>> {

@@ -180,9 +180,17 @@ impl Reader {
     pub(crate) fn committed_identity(&self) -> Check<(String, Value)> {
         let target = &self.p.targets[0];
         need(
-            target.class_uuid == MODULE && self.module_version()? == 2,
+            self.module_version()? == 2,
             "SAVED_COMMIT_REQUIRED",
         )?;
+        let property = match target.class_uuid.as_str() {
+            MODULE => "d5963243-262e-4398-b4d7-fb16d06484f6",
+            repository::history::report::FORM => {
+                self.saved_form_receipt()?;
+                "32e087ab-1491-49b6-aba7-43571b41ac2b"
+            }
+            _ => return Err("SAVED_COMMIT_SCOPE"),
+        };
         let check = self.read_at(&target.object_uuid, Some(2))?;
         need(
             check["capture"] == "free" && check["actorVerified"] == true,
@@ -190,8 +198,24 @@ impl Reader {
         )?;
         Ok((
             self.p.root_uuid.clone(),
-            json!({(target.object_uuid.clone()):{"wire":{"property_uuid":"d5963243-262e-4398-b4d7-fb16d06484f6"}}}),
+            json!({(target.object_uuid.clone()):{"wire":{"property_uuid":property}}}),
         ))
+    }
+    // A commit does not resolve a later incomplete Get. Keep such a
+    // profile sealed even when the primary client still has readable bytes.
+    pub(in crate::repository) fn saved_form_receipt(&self) -> Check<Value> {
+        let plan = self.p.actions.as_ref().ok_or(SCOPE)?;
+        need(plan.managed_report_form.is_some(), "SAVED_COMMIT_REQUIRED")?;
+        let commit = Job::new(self, plan, Action::Commit);
+        let receipt = commit.verified(&commit.prior().map_err(|_| UNKNOWN)?).map_err(|_| UNKNOWN)?;
+        if !absent(&Action::Get.folder(&self.p.root))? {
+            need(plan.receive.is_some(), UNKNOWN)?;
+            let get = Job::new(self, plan, Action::Get);
+            get.verified(&receipt["receiptSha256"]).map_err(|_| UNKNOWN)?;
+        }
+        let state = load(&commit.file("final.json"))?;
+        need(hash(&state)? == receipt["observations"]["final"], UNKNOWN)?;
+        Ok(state)
     }
     pub(crate) fn committed_source(&self, id: &str, main: bool) -> Check<Value> {
         need(
@@ -202,6 +226,20 @@ impl Reader {
         need(self.module_version()? == 2, "SAVED_COMMIT_DRIFT")?;
         Ok(v)
     }
+    pub(in crate::repository) fn saved_grant(
+        &self, main: bool, already_read: u64,
+    ) -> Check<crate::storage::SavedPair<'_>> {
+        let plan = self.p.actions.as_ref().ok_or(SCOPE)?;
+        let change = plan.change()?;
+        let name = &plan.load_files()[1];
+        Ok(crate::storage::SavedPair {
+            applied: plan.baseline.get(name).ok_or(SCOPE)?,
+            saved: &change.next_sha256,
+            main,
+            already_read,
+        })
+    }
+
     pub(in crate::repository) fn committed_pair(
         &self,
         db: &mut std::fs::File,
@@ -211,19 +249,13 @@ impl Reader {
     ) -> Check<Value> {
         let plan = self.p.actions.as_ref().ok_or(SCOPE)?;
         let change = plan.change()?;
-        let name = &paths(&plan.module, &plan.document)[1];
+        need(plan.managed_report_form.is_none(), SCOPE)?;
         need(
             proof["history"]["content"]["storedModuleSha256"] == change.next_sha256,
             "SAVED_COMMIT_DRIFT",
         )?;
-        let grant = crate::storage::SavedPair {
-            applied: plan.baseline.get(name).ok_or(SCOPE)?,
-            saved: &change.next_sha256,
-            main,
-            already_read: proof["databaseRead"]["physicalBytesRead"]
-                .as_u64()
-                .ok_or("REPOSITORY_BUDGET")?,
-        };
+        let grant = self.saved_grant(main, proof["databaseRead"]["physicalBytesRead"]
+            .as_u64().ok_or("REPOSITORY_BUDGET")?)?;
         crate::storage::repository_pair(db, id, &plan.module, Some(grant))
     }
     pub(crate) fn change_enabled(&self) -> bool {

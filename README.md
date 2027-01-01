@@ -19,6 +19,7 @@
 | Сверить модули с основной конфигурацией | `prepare_existing_module_deployment` в режиме `rust-module-preflight-v3` | Отдельная учебная FileDB и проверенные одиночные пакеты. Без применения |
 | Применить пакет модулей на учебной базе | `apply_mixed_package` в отдельном режиме `rust-module-deployment-v4` | Новая искусственная FileDB 8.3.18 без хранилища, разрешения на сохранение и обычное обновление |
 | Изменить модуль существующей управляемой формы отчёта и получить версию во второй учебной базе | `capture_repository_object`, `save_repository_module`, `commit_repository_module`, `get_repository_module` | [Профиль managedReportForm](components/designer-mcp-rs/README.md#хранилище--модуль-существующей-управляемой-формы-отчёта), два учебных клиента 8.3.18 и отдельное разрешение на каждый шаг |
+| Сравнить BSL формы до обновления базы и после помещения | `saved_observe_module`, `saved_read_module_slice`, `saved_search_symbols`, `saved_get_context` | Закрытый первый клиент той же учебной пары. Запустите `--saved-modules` отдельно для `database_saved` и `main_saved` с `--committed-module`. Доступ только на чтение |
 | Подготовить изменение макета отчёта | `prepare_template_change` и `prepare_report_template_deployment` | Две локальные версии XML и профиль с контрольными суммами |
 | Подготовить и проверить от 1 до 32 макетов | `prepare_template_batch_change` | XML выбранных макетов, их описания и родители в двух каталогах |
 

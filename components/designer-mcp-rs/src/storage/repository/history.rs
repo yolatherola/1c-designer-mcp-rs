@@ -172,6 +172,13 @@ fn external_payload<R: Read + Seek>(
 fn read_external<R: Read + Seek>(
     s: &mut Source<R>, data: &View, n: usize, module: &str, version: u64, objects: &Path,
 ) -> Check<(Vec<u8>, std::path::PathBuf)> {
+    let address = external_address(s, data, n, module, version)?;
+    packed_object(objects, &address)
+}
+
+fn external_address<R: Read + Seek>(
+    s: &mut Source<R>, data: &View, n: usize, module: &str, version: u64,
+) -> Check<[u8; 20]> {
     let id = key(module)?;
     let row = data.read(s, n * 327, 327)?;
     let len = word(&row, 23, 2)?;
@@ -188,7 +195,7 @@ fn read_external<R: Read + Seek>(
             && row[307..] != [0; 20],
         "EXTERNAL_RESOURCE",
     )?;
-    packed_object(objects, &row[307..])
+    row[307..].try_into().map_err(|_| "EXTERNAL_RESOURCE")
 }
 
 fn packed_object(objects: &Path, address_bytes: &[u8]) -> Check<(Vec<u8>, std::path::PathBuf)> {

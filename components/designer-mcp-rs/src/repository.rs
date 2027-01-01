@@ -211,6 +211,8 @@ impl Reader {
                     &selected,
                     p.actions.as_ref().map(|plan| plan.login.as_str()),
                 )?;
+                let mut form_source = None;
+                let mut seal = None;
                 if id == p.targets[0].object_uuid
                     && let Some(plan) = &p.actions
                     && (plan.change.is_some() || plan.managed_report_form.is_some())
@@ -224,17 +226,31 @@ impl Reader {
                         comment: plan.change.as_ref().map_or("", |c| c.comment.as_str()),
                         next: plan.change.as_ref().map_or("", |c| c.next_sha256.as_str()),
                     };
+                    let usage = |v: &Value| v["physicalBytesRead"].as_u64().ok_or("REPOSITORY_BUDGET");
+                    let mut repo_bytes = usage(&result["repositoryRead"])?;
                     let history = if let Some(form) = &plan.managed_report_form {
-                        repository::history::report::existing_form(
-                            db, repo, selected.version, &scope, &form.report, &form.name, &form.initial_pack,
-                        )?
+                        let grant = if let Some(main) = main {
+                            let sealed = self.saved_form_receipt()?;
+                            let parent = repository::inspect(db, repo, &p.root_uuid,
+                                &p.actor_sha256, &p.targets[1], Some(&plan.login))?;
+                            check_form_records(&result, &parent, &sealed)?;
+                            repo_bytes = repo_bytes.checked_add(usage(&parent["repositoryRead"])?)
+                                .ok_or("REPOSITORY_BUDGET")?;
+                            let used = usage(&result["databaseRead"])?
+                                .checked_add(usage(&parent["databaseRead"])?).ok_or("REPOSITORY_BUDGET")?;
+                            seal = Some(sealed);
+                            Some(self.saved_grant(main, used)?)
+                        } else { None };
+                        let (history, source) = repository::history::report::existing_form(
+                            db, repo, selected.version, &scope, &form.report, &form.name, &form.initial_pack, grant,
+                        )?;
+                        form_source = source;
+                        history
                     } else {
                         repository::history::inspect(repo, selected.version, &scope)?
                     };
-                    let usage =
-                        |v: &Value| v["physicalBytesRead"].as_u64().ok_or("REPOSITORY_BUDGET");
                     need(
-                        usage(&history["read"])? + usage(&result["repositoryRead"])? <= 1048576,
+                        usage(&history["read"])?.checked_add(repo_bytes).is_some_and(|n| n <= 1048576),
                         "REPOSITORY_BUDGET",
                     )?;
                     result["history"] = history;
@@ -248,7 +264,13 @@ impl Reader {
                             && result["history"]["authorAndCommentVerified"] == true,
                         "SAVED_COMMIT_SCOPE",
                     )?;
-                    result = self.committed_pair(db, id, &result, main)?;
+                    if let Some(sealed) = seal {
+                        check_form_history(&result["history"], &sealed)?;
+                        need(sealed == self.saved_form_receipt()?, "SAVED_COMMIT_DRIFT")?;
+                        result = form_source.ok_or("SAVED_COMMIT_SCOPE")?;
+                    } else {
+                        result = self.committed_pair(db, id, &result, main)?;
+                    }
                 }
                 need(
                     self.check()? == paths
@@ -260,4 +282,74 @@ impl Reader {
             })
         })
     }
+}
+
+// Require the exact two revisions observed at commit. A later capture or
+// a free but different parent revision invalidates the saved binding.
+fn check_form_records(target: &Value, parent: &Value, sealed: &Value) -> Check<()> {
+    for (name, current) in [("target", target), ("control", parent)] {
+        need(current["actorVerified"] == true && current["capture"] == "free"
+            && current["recordSha256"].as_str().is_some_and(|v| hex(v, 64))
+            && current["recordSha256"] == sealed[name]["recordSha256"],
+            "SAVED_COMMIT_DRIFT")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod saved_form_tests {
+    use super::*;
+
+    #[test]
+    fn both_committed_records_must_remain_free_and_identical() {
+        let form = json!({"capture":"free","actorVerified":true,"recordSha256":"a".repeat(64)});
+        let parent = json!({"recordSha256":"b".repeat(64),"capture":"free","actorVerified":true});
+        let sealed = json!({"target":form,"control":parent});
+        check_form_records(&form, &parent, &sealed).unwrap();
+        for (key, value) in [
+            ("actorVerified", json!(false)),
+            ("capture", json!("owned")),
+            ("capture", json!("other")),
+            ("recordSha256", json!("c".repeat(64))),
+            ("recordSha256", Value::Null),
+        ] {
+            let mut changed = form.clone();
+            changed[key] = value.clone();
+            assert!(check_form_records(&changed, &parent, &sealed).is_err());
+            changed = parent.clone();
+            changed[key] = value;
+            assert!(check_form_records(&form, &changed, &sealed).is_err());
+        }
+        assert!(check_form_records(&parent, &form, &sealed).is_err());
+    }
+
+    #[test]
+    fn committed_history_binds_both_revisions_parent_body_and_exact_members() {
+        let history = json!({"versionRecordSha256":"v2","baseHistorySha256":"v1",
+            "parentUuid":"report","content":{"savedResources":{"body":"A"}},
+            "newVersionMembers":["form"]});
+        let sealed = json!({"target":{"history":history}});
+        check_form_history(&history, &sealed).unwrap();
+        for key in history.as_object().unwrap().keys() {
+            let mut changed = history.clone();
+            changed[key] = json!("different");
+            assert!(check_form_history(&changed, &sealed).is_err());
+            changed[key] = Value::Null;
+            assert!(check_form_history(&changed, &json!({"target":{"history":changed}})).is_err());
+        }
+        let mut changed = history.clone();
+        changed["content"]["savedResources"]["body"] = json!("B");
+        assert!(check_form_history(&changed, &sealed).is_err());
+        changed = history;
+        changed["newVersionMembers"] = json!(["form","report"]);
+        assert!(check_form_history(&changed, &sealed).is_err());
+    }
+}
+
+fn check_form_history(current: &Value, sealed: &Value) -> Check<()> {
+    for key in ["versionRecordSha256","baseHistorySha256","parentUuid","content","newVersionMembers"] {
+        need(!current[key].is_null() && current[key] == sealed["target"]["history"][key],
+            "SAVED_COMMIT_DRIFT")?;
+    }
+    Ok(())
 }

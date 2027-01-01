@@ -49,8 +49,8 @@ fn schema(name: &str) -> Option<(&'static str, Value)> {
         SLICE => {
             "Read raw Unicode code points including BOM and CRLF. Pin the source hash for continuation."
         }
-        SEARCH => "Search observed symbols only. The applied profile rereads sources for integrity without expanding the index.",
-        CONTEXT => "Get direct calls. Optional incoming searches fresh observations for qualified calls to a unique common-module export. The applied profile rechecks source integrity. No semantic resolution.",
+        SEARCH => "Search observed symbols only. Applied and committed profiles reread sources for integrity without expanding the index.",
+        CONTEXT => "Get direct calls. Optional incoming searches fresh observations for qualified calls to a unique common-module export. Applied and committed profiles recheck source integrity. No semantic resolution.",
         REFRESH => "Refresh up to four stale observations, or explicitly recheck one to four pinned observations in this binding.",
         CLOSE => "Retire only the exact saved binding, dropping all observations.",
         _ => return None,
@@ -373,8 +373,15 @@ impl Reader {
             v["native_install_performed"] = json!(false);
             v["native_binding_verified"] = json!(false);
             v["writer_authorized"] = json!(false);
-            if matches!(self.db, Db::Applied(_)) && !matches!(name, HEALTH | CLOSE) {
-                v["application_verified"] = json!(true);
+            let applied = matches!(self.db, Db::Applied(_));
+            let committed = matches!(self.db, Db::Committed(_))
+                && (matches!(name, OPEN | OBSERVE | SLICE)
+                    || (matches!(name, SEARCH | CONTEXT | REFRESH)
+                        && st.records.iter().any(|r| !r.digest.is_empty())));
+            if (applied || committed) && !matches!(name, HEALTH | CLOSE) {
+                if applied {
+                    v["application_verified"] = json!(true);
+                }
                 v["source_read_performed"] = json!(true);
                 if v.get("incoming").is_some_and(Value::is_object) {
                     v["incoming"]["source_read_performed"] = json!(true);
@@ -476,13 +483,23 @@ impl Reader {
             )?;
         }
         // A valid in-memory index cannot substitute for a still-valid
-        // application receipt and current bytes of its observed modules.
-        let t = if let Db::Applied(reader) = &self.db {
+        // receipt and current bytes of its observed modules.
+        let t = if matches!(self.db, Db::Applied(_) | Db::Committed(_)) {
             if matches!(name, SEARCH | CONTEXT | REFRESH) {
                 let observed: Vec<_> = s.records.iter()
                     .filter(|r| !r.digest.is_empty())
                     .map(|r| (r.id.as_str(),r.digest.as_str())).collect();
-                if let Err(code) = reader.recheck(&observed, self.domain == "main_saved") {
+                let main = self.domain == "main_saved";
+                let check = match &self.db {
+                    Db::Applied(reader) => reader.recheck(&observed, main),
+                    Db::Committed(reader) => observed.iter().try_for_each(|(id, expected)| {
+                        let data = reader.committed_source(id, main)?;
+                        let text = data["text"].as_str().ok_or("SAVED_TEXT")?;
+                        need(sha256(text.as_bytes()) == *expected, "SAVED_COMMIT_DRIFT")
+                    }),
+                    _ => unreachable!(),
+                };
+                if let Err(code) = check {
                     s.until = 0.;
                     s.records.clear();
                     return Err(code);
