@@ -1,6 +1,8 @@
 //! Exercise the real child process without any language runtime on PATH.
 #[path = "stdio/modules.rs"]
 mod modules;
+#[path = "stdio/forms.rs"]
+mod forms;
 #[path = "stdio/templates.rs"]
 mod templates;
 #[path = "stdio/template_batch.rs"]
@@ -554,11 +556,12 @@ fn pinned_runtime_reports_the_stdio_child_without_a_profile() {
     assert_eq!(info["preparedCapabilitiesMatch"],true);
     assert_eq!(info["preparedCapabilitiesSha256"],caps["registrySha256"]);
     assert_eq!(caps["registrySha256"],format!("{:x}",Sha256::digest(registry.to_string().as_bytes())));
-    assert_eq!(registry["families"].as_object().unwrap().len(),6);
+    assert_eq!(registry["families"].as_object().unwrap().len(),8);
     assert_eq!(registry["families"]["manager-module"]["types"],json!(["Document","Catalog"]));
     assert_eq!(registry["families"]["recordset-module"]["types"],json!(["InformationRegister"]));
     assert_eq!(registry["families"]["xml-template"]["batchTool"],"prepare_template_batch_change");
-    assert!(registry["families"].get("managed-form").is_none());
+    assert_eq!(registry["families"]["managed-form"]["singleTool"],"prepare_form_change");
+    assert_eq!(registry["families"]["common-managed-form"]["batchTool"],"prepare_form_batch_change");
     for args in [json!({"force":true}),json!({"sourceRoot":"other"}),json!({"permissionGranted":true})] {
         assert_eq!(c.call("prepared_capabilities",args,true)["code"],"PREPARED_CAPABILITIES_ARGUMENTS");
     }

@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Локальные пакеты управляемых форм / Local managed form bundles
+
+Добавлены подготовка и повторная проверка от 1 до 32 существующих управляемых форм. Поддерживаются XML 2.11 и 2.20 по отдельности. Родители служат для сверки и не входят в пакет.
+
+Prepare and verify existing managed forms from pinned files. XML 2.11 and 2.20 must stay in separate bundles. No live platform access.
+
 ### Каталог подготовки пакетов / Package preparation catalogue
 
 С параметром `--require-runtime-sha256` доступна команда `prepared_capabilities`. Поддержанные типы берутся из правил подготовки существующих модулей и XML-макетов. Проверка не требует платформы 1С и не разрешает запись.

@@ -18,6 +18,20 @@ mod ordinary;
 mod preview;
 #[cfg(test)]
 mod tests;
+
+// Only explicit local button references are checked. This does not run BSL.
+pub(crate) fn validate_package(data: &[u8], module: &[u8]) -> Check<()> {
+    const INVALID: &str = "FORM_PACKAGE_BINDING";
+    need(!utf8(module)?.contains('\0'), INVALID)?;
+    let report = managed::commands(data, Some(module))?;
+    for control in report["controls"].as_array().ok_or(INVALID)? {
+        if let Some(binding) = control.get("commandBinding") {
+            need(matches!(binding["status"].as_str(),
+                Some("procedure_found" | "outside_form_commands" | "no_command")), INVALID)?;
+        }
+    }
+    Ok(())
+}
 pub const INSPECT: &str = "inspect_form_layout";
 const COMPARE: &str = "compare_form_layout";
 const PREVIEW: &str = "render_form_preview";

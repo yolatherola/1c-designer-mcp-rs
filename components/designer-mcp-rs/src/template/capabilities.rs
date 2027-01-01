@@ -4,6 +4,7 @@ use super::{BATCH, PREPARE, batch::MAX, modules::*};
 use serde_json::{Value, json};
 
 pub(crate) const TOOL: &str = "prepared_capabilities";
+pub(super) const FORMS: &[&str] = &["Document","Catalog","DataProcessor","Report"];
 pub(super) const CONTENT: [&str; 2] = ["SpreadsheetDocument", "DataCompositionSchema"];
 pub(super) const TEMPLATES: &[&str] = &[
     "Document", "Catalog", "Report", "InformationRegister", "DataProcessor",
@@ -16,6 +17,7 @@ const DIRECTORIES: &[(&str, &str)] = &[
     ("DataProcessor", "DataProcessors"),
     ("InformationRegister", "InformationRegisters"),
     ("CommonTemplate", "CommonTemplates"),
+    ("CommonForm", "CommonForms"),
 ];
 
 pub(super) fn owner(kind: &str, allowed: &[&str]) -> Option<(&'static str, &'static str)> {
@@ -80,6 +82,17 @@ fn registry() -> Value {
             "descriptor":format!("{base}.xml"), "module":format!("{base}/Ext/Template.xml"),
             "singleTool":PREPARE, "batchTool":BATCH, "batchMaximum":MAX,
             "validation":{"syntaxTarget":null},
+        });
+    }
+    for (name, kinds, base) in [
+        ("managed-form", FORMS, "{directory}/{name}/Forms/{form}"),
+        ("common-managed-form", &["CommonForm"][..], "{directory}/{name}"),
+    ] {
+        families[name] = json!({
+            "types":kinds, "component":"Form.xml+Module.bsl", "versions":super::forms::VERSIONS,
+            "descriptor":format!("{base}.xml"), "module":format!("{base}/Ext/Form/Module.bsl"),
+            "form":format!("{base}/Ext/Form.xml"), "singleTool":super::forms::TOOLS[0],
+            "batchTool":super::forms::TOOLS[1], "batchMaximum":MAX,
         });
     }
     json!({"schemaVersion":1,"scope":"rust-offline-existing-packages",

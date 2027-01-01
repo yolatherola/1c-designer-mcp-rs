@@ -85,6 +85,57 @@ pub(super) fn metadata(parent: &[u8], descriptor: &[u8], p: &Profile, target: &s
     need(text(one(one(obj, "Properties")?, "TemplateType")?)? == p.template_type, ID)
 }
 
+// Require a unique local name even if an extra element uses another namespace.
+fn field<'a>(node: Node<'a,'a>, key: &str) -> Check<Node<'a,'a>> {
+    let mut list = node.children().filter(|n| n.is_element() && n.tag_name().name() == key);
+    let child = list.next().ok_or(ID)?;
+    need(child.has_tag_name((MD,key)) && list.next().is_none(), ID)?;
+    Ok(child)
+}
+
+pub(super) fn managed(parent: &[u8], descriptor: &[u8], owner: (&str, Option<&str>, &str),
+    form: (&str, &str)) -> Check<String> {
+    let (kind, name, parent_id) = owner;
+    let (leaf, id) = form;
+    let tag = if name.is_none() { "CommonForm" } else { "Form" };
+    let parent = parse(parent)?;
+    let desc = parse(descriptor)?;
+    let version = parent.root_element().attribute("version").ok_or(ID)?;
+    need(super::forms::VERSIONS.contains(&version), ID)?;
+    for (doc, key, expected, uuid) in [(&parent,kind,name,parent_id),(&desc,tag,Some(leaf),id)] {
+        let root = doc.root_element();
+        need(root.has_tag_name((MD,"MetaDataObject")) && root.attribute("version") == Some(version)
+            && root.children().filter(Node::is_element).count() == 1, ID)?;
+        let obj = field(root,key)?;
+        let props = field(obj,"Properties")?;
+        let actual = text(field(props,"Name")?)?;
+        need(obj.attribute("uuid") == Some(uuid) && super::valid_name(actual)
+            && expected.is_none_or(|v| v == actual), ID)?;
+        if key == tag {
+            need(text(field(props,"FormType")?)? == "Managed", ID)?;
+        } else {
+            let mut found = false;
+            let folded = leaf.to_lowercase();
+            for n in field(obj,"ChildObjects")?.children().filter(|n| n.is_element() && n.tag_name().name() == tag) {
+                need(n.has_tag_name((MD,tag)), ID)?;
+                let value = text(n)?;
+                if value.trim().to_lowercase() == folded {
+                    need(!found && value == leaf, ID)?;
+                    found = true;
+                }
+            }
+            need(found, ID)?;
+        }
+    }
+    Ok(version.to_owned())
+}
+
+pub(super) fn layout(data: &[u8], module: &[u8], version: &str) -> Check<()> {
+    let doc = parse(data)?;
+    need(doc.root_element().attribute("version") == Some(version), ID)?;
+    crate::layout::validate_package(data,module)
+}
+
 fn number(n: Node<'_, '_>) -> Check<usize> {
     text(n)?.trim().parse::<usize>().map_err(|_| BAD)
 }

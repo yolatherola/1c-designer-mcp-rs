@@ -2,6 +2,7 @@
 mod batch;
 pub(crate) mod capabilities;
 pub(crate) mod modules;
+pub(crate) mod forms;
 mod output;
 mod xml;
 use crate::{

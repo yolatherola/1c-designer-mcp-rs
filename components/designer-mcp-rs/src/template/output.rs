@@ -95,18 +95,16 @@ impl Destination {
         })
     }
 
-    fn process(&self, packages: &[Package], manifest: &[u8], write: bool) -> Check<()> {
+    fn process(&self, entries: &[(&Value, &[u8])], manifest: &[u8], write: bool) -> Check<()> {
         let mut dirs = BTreeSet::new();
         let mut files = Vec::new();
-        for p in packages {
-            for (entry, data) in p.payload.iter().zip([&p.descriptor, &p.body]) {
-                // All names were constructed from validated identifiers, never RPC paths.
-                let path = self.root.join("source").join(entry["path"].as_str().ok_or(REVIEW)?);
-                for parent in path.ancestors().skip(1).take_while(|a| *a != self.root) {
-                    dirs.insert(parent.to_owned());
-                }
-                files.push((path, data.as_slice()));
+        for &(entry, data) in entries {
+            // All names were constructed from validated identifiers, never RPC paths.
+            let path = self.root.join("source").join(entry["path"].as_str().ok_or(REVIEW)?);
+            for parent in path.ancestors().skip(1).take_while(|a| *a != self.root) {
+                dirs.insert(parent.to_owned());
             }
+            files.push((path, data));
         }
         // The manifest is always last. Consumers must verify it and every payload.
         files.push((self.root.join("bundle.json"), manifest));
@@ -147,6 +145,12 @@ impl Destination {
     }
 
     pub fn finish_manifest(&self, reply: &mut Value, packages: &[Package], ready: bool, manifest: &Value) -> Check<()> {
+        let files = packages.iter().flat_map(|p| p.payload.iter()
+            .zip([p.descriptor.as_slice(), p.body.as_slice()])).collect::<Vec<_>>();
+        self.finish_files(reply, &files, ready, manifest)
+    }
+
+    pub fn finish_files(&self, reply: &mut Value, packages: &[(&Value, &[u8])], ready: bool, manifest: &Value) -> Check<()> {
         let data = serde_json::to_vec(manifest).map_err(|_| PROFILE)?;
         if self.review || ready {
             self.process(packages, &data, false).map_err(|_| REVIEW)?;
