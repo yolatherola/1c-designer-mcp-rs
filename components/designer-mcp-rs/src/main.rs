@@ -44,6 +44,7 @@ enum ReadProfile {
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
     Forms(Box<template::forms::Reader>),
+    Nested(Box<template::nested::Reader>),
     Resources(Box<template::resources::Reader>),
     Placement(Box<placement::Reader>),
     Head(Box<repository::head::Reader>),
@@ -62,6 +63,7 @@ impl ReadProfile {
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
             Self::Forms(reader) => reader.primary(),
+            Self::Nested(_) => template::nested::PLAN,
             Self::Resources(reader) => reader.primary(),
             Self::Placement(_) => placement::PLAN,
             Self::Head(_) => repository::head::READ,
@@ -82,6 +84,7 @@ impl ReadProfile {
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
             Self::Forms(_) => Err("FORM_PACKAGE_SCOPE"),
+            Self::Nested(_) => Err("NESTED_SCOPE"),
             Self::Resources(_) => Err("RESOURCE_PACKAGE_SCOPE"),
             Self::Placement(_) => Err("PLACEMENT_SCOPE"),
             Self::Head(_) => Err("HEAD_SCOPE"),
@@ -199,6 +202,9 @@ impl Server {
         }
         if let Some(ReadProfile::Head(reader)) = &self.profile && name != STATUS {
             return reader.call(name, a);
+        }
+        if let Some(ReadProfile::Nested(reader)) = &self.profile && name != STATUS {
+            return reader.call(name,a);
         }
         if let Some(ReadProfile::Placement(reader)) = &self.profile {
             if name != STATUS {
@@ -341,6 +347,9 @@ impl Server {
             }
             if let Some(ReadProfile::Forms(reader)) = &self.profile {
                 status["formPackage"] = reader.status();
+            }
+            if let Some(ReadProfile::Nested(reader)) = &self.profile {
+                status["nestedForm"] = reader.status();
             }
             if let Some(ReadProfile::Modules(reader)) = &self.profile {
                 status["modulePackage"] = reader.status();
@@ -485,6 +494,9 @@ impl ServerHandler for Server {
         if let Some(ReadProfile::Forms(reader)) = &self.profile && name != STATUS {
             return reader.tool(name);
         }
+        if let Some(ReadProfile::Nested(reader)) = &self.profile && name != STATUS {
+            return reader.tool(name);
+        }
         if let Some(ReadProfile::Modules(reader)) = &self.profile {
             if name != STATUS {
                 return reader.tool(name);
@@ -574,6 +586,7 @@ impl ServerHandler for Server {
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
                 .chain(template::forms::TOOLS)
+                .chain(template::nested::TOOLS)
                 .chain(template::resources::TOOLS)
                 .chain(placement::TOOLS)
                 .chain(repository::head::TOOLS)
@@ -731,6 +744,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
             (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--nested-form-creation" || s == "--review-nested-form-creation") {
+            (Some(ReadProfile::Nested(Box::new(template::nested::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--managed-forms" || s == "--review-managed-forms") {
             (Some(ReadProfile::Forms(Box::new(template::forms::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--bsl-modules" || s == "--review-bsl-modules") {

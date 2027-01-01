@@ -173,6 +173,21 @@ fn addressed(parent: &[u8], descriptor: &[u8], owner: (&str, Option<&str>, &str)
     Ok(version.to_owned())
 }
 
+// Existing forms are identity evidence only. Their layouts and modules
+// are never copied into a new form package.
+pub(super) fn sibling(parent:&[u8], descriptor:&[u8], catalog:&str, parent_id:&str,
+    name:&str, id:&str) -> Check<()> {
+    let doc=parse(descriptor)?;
+    let props=field(field(doc.root_element(),"Form")?,"Properties")?;
+    let mode=match text(field(props,"FormType")?)? {
+        "Managed"=>Address::Managed,
+        "Ordinary"=>Address::Ordinary,
+        _=>return Err(ID),
+    };
+    addressed(parent,descriptor,("Catalog",Some(catalog),parent_id),(name,id),mode)?;
+    Ok(())
+}
+
 pub(super) fn layout(data: &[u8], module: &[u8], version: &str) -> Check<()> {
     let doc = parse(data)?;
     need(doc.root_element().attribute("version") == Some(version), ID)?;

@@ -68,6 +68,10 @@ The [Rust client](components/designer-mcp-rs/examples/inspect_form.rs) creates a
 - With a form profile, inspect a managed Form.xml or an ordinary Form.bin, compare the two with `compare_form_layout` or produce an HTML diagram with `render_form_preview`. The diagram represents source structure. Actual rendering depends on the client.
 - For a custom MCP client, use the PowerShell profile generator in the [Russian guide](README.md). Add the generated entry alongside existing servers. Only grant access to data you are willing to share with your client and its model provider.
 
+## Prepare a new default catalog form
+
+Run `cargo test --release --locked --test stdio nested::` from the component directory on Windows. The [example](components/designer-mcp-rs/tests/stdio/nested.rs) creates synthetic XML 2.11 and 2.20 fixtures without 1C. With `--nested-form-creation`, call `plan_change` and `prepare_nested_form_creation` to build four files against a pinned saved parent. Reopen with `--review-nested-form-creation` and call `nested_form_creation_status` to verify the result. The profile does not validate Git history or contact 1C. Testing imports requires a separate training database.
+
 ## Check a report template offline
 
 Use the [self-contained test client](components/designer-mcp-rs/tests/stdio/templates.rs) to try a spreadsheet and a data composition schema. This command creates synthetic XML files, starts the server and checks the resulting plans.

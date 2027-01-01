@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Новая форма справочника / New catalog form
+
+- Добавлены локальный план, подготовка и повторная проверка четырёх файлов основной формы существующего справочника. В тестах из чистого клона используются искусственные XML. Проверка загрузки требует отдельной базы 1С.
+- Prepare and recheck a four-file default form package offline. Existing forms stay outside the package. A partial output requires review. Import testing requires a separate 1C lab.
+
 ### Получение формы отчёта / Receiving a report form
 
 - Добавлены проверка подключённой второй базы и отдельная команда `get_report_version` для получения отчёта и новой формы в учебном хранилище. При обрыве доступен журнал `operation_status`.

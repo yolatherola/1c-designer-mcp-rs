@@ -151,6 +151,15 @@ impl Destination {
         create(&self.form_plan_path(), bytes)
     }
 
+    pub(super) fn form_intent_path(&self) -> PathBuf {
+        self.root.with_file_name(format!("{}.intent", self.change))
+    }
+
+    pub(super) fn reserve_form(&self, bytes: &[u8]) -> Check<()> {
+        need(!self.review, REVIEW)?;
+        create(&self.form_intent_path(), bytes)
+    }
+
     pub fn manifest_path(&self) -> PathBuf {
         self.root.join("bundle.json")
     }

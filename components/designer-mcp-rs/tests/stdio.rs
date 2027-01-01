@@ -3,6 +3,8 @@
 mod modules;
 #[path = "stdio/forms.rs"]
 mod forms;
+#[path = "stdio/nested.rs"]
+mod nested;
 #[path = "stdio/resources.rs"]
 mod resources;
 #[path = "stdio/templates.rs"]

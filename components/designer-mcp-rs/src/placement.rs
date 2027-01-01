@@ -1,5 +1,5 @@
 //! Offline plans by default. Only a separate, pinned lab grant enables one commit.
-mod xml;
+pub(crate) mod xml;
 mod version;
 use crate::profile::{hex, local, pinned, review};
 use crate::resource::{Check, need};
