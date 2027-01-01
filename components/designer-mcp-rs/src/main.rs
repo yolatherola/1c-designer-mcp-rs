@@ -43,6 +43,7 @@ enum ReadProfile {
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
     Placement(Box<placement::Reader>),
+    Head(Box<repository::head::Reader>),
     Repository(Box<repository::Reader>),
     Closed(Profile),
     Prepared(session::prepare::Reader),
@@ -58,6 +59,7 @@ impl ReadProfile {
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
             Self::Placement(_) => placement::PLAN,
+            Self::Head(_) => repository::head::READ,
             Self::Clients(_) => platform::RESOLVE,
             Self::Repository(_) => CAPTURE,
             Self::Prepared(p) if p.modules => MODULE,
@@ -75,6 +77,7 @@ impl ReadProfile {
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
             Self::Placement(_) => Err("PLACEMENT_SCOPE"),
+            Self::Head(_) => Err("HEAD_SCOPE"),
             Self::Clients(_) => Err("CLIENT_ARGUMENTS"),
             Self::Prepared(p) => p.read(id),
             Self::Verified(p) => p.read(id),
@@ -171,6 +174,9 @@ impl Server {
             if name != STATUS {
                 return clients.call(name, a);
             }
+        }
+        if let Some(ReadProfile::Head(reader)) = &self.profile && name != STATUS {
+            return reader.call(name, a);
         }
         if let Some(ReadProfile::Placement(reader)) = &self.profile {
             if name != STATUS {
@@ -311,6 +317,9 @@ impl Server {
             if let Some(ReadProfile::Placement(reader)) = &self.profile {
                 status["reportPlacement"] = reader.status();
             }
+            if matches!(self.profile, Some(ReadProfile::Head(_))) {
+                status["repository_operations"] = repository::head::status();
+            }
             if self.change().is_some_and(|p| p.deployment()) {
                 status["moduleDeployment"] = json!({"configured":true,"artificialFileDB":true,
                     "preparationOnly":!self.change().is_some_and(|p| p.deployment_apply()),
@@ -417,6 +426,9 @@ impl ServerHandler for Server {
         if matches!(self.profile, Some(ReadProfile::Clients(_))) && name != STATUS {
             return platform::tool(name);
         }
+        if matches!(self.profile, Some(ReadProfile::Head(_))) && name != STATUS {
+            return repository::head::tool(name);
+        }
         if let Some(ReadProfile::Placement(reader)) = &self.profile && name != STATUS {
             if name == placement::COMMIT && !reader.can_commit()
                 || name == placement::OPERATION && !reader.can_commit() && !reader.can_stage()
@@ -511,6 +523,7 @@ impl ServerHandler for Server {
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
                 .chain(placement::TOOLS)
+                .chain(repository::head::TOOLS)
                 .chain([placement::VERIFY, placement::PREPARE, placement::COMMIT])
                 .chain(saved::TOOLS)
                 .chain([platform::RESOLVE])
@@ -663,6 +676,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--bsl-modules" || s == "--review-bsl-modules") {
             (Some(ReadProfile::Modules(Box::new(template::modules::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--repository-head") {
+            (Some(ReadProfile::Head(Box::new(repository::head::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--report-placement") {
             (Some(ReadProfile::Placement(Box::new(placement::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--form-layout") {

@@ -63,7 +63,7 @@ fn digest(file: &File) -> Check<String> {
     Ok(format!("{:x}", sha.finalize()))
 }
 
-fn utc(value: &str) -> Check<String> {
+pub(crate) fn utc(value: &str) -> Check<String> {
     need(hex(value, 16), IMAGE)?;
     let ticks = u64::from_str_radix(value, 16).map_err(|_| IMAGE)?;
     let time = FILETIME {

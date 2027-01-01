@@ -278,6 +278,15 @@ fn comparison_only_accepts_first_materialization_inside_exact_version() {
 
 fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_hash: &str,
     compared: Option<&str>) -> Check<String> {
+    version_records(s, Some((max, actor, comment_hash, compared))).map(|(_, record)| record)
+}
+
+// Observation derives the last number from the index. Placement always supplies
+// an independent expectation and must also prove the author and comment.
+fn version_records<R: Read + Seek>(
+    s: &mut Source<R>,
+    expected: Option<(u64, &str, &str, Option<&str>)>,
+) -> Check<(u64, String)> {
     let [rows, blobs, index] = table(
         s,
         "VERSIONS",
@@ -304,15 +313,17 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_has
     let data = View::new(s, rows)?;
     let ix = View::new(s, index)?;
     let items = entries::<6>(&leaf(s, &ix, 2, 6)?)?;
+    let max = items.len() as u64;
     need(
-        items.len() == max as usize && data.len == (items.len() + 1) * 604,
+        max > 0 && expected.is_none_or(|e| e.0 == max)
+            && data.len == (items.len() + 1) * 604,
         "REPOSITORY_HEAD",
     )?;
-    let mut proofs = Vec::new();
+    let mut last = None;
     let mut ids = BTreeSet::new();
     for (i, (k, n)) in items.iter().enumerate() {
         let v = i as u64 + 1;
-        need(*n > 0 && number(k)? == v, "REPOSITORY_HEAD")?;
+        need((1..=items.len()).contains(n) && number(k)? == v, "REPOSITORY_HEAD")?;
         let raw = data.read(s, n * 604, 604)?;
         need(
             raw[0] == 0
@@ -321,7 +332,7 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_has
                 && ids.insert(raw[588..].to_vec()),
             "REPOSITORY_VERSION_ID",
         )?;
-        if v == max && v > 1 {
+        if v == max && v > 1 && let Some((_, actor, comment_hash, _)) = expected {
             need(hash(&raw[7..23]) == actor, "REPOSITORY_AUTHOR")?;
             let length = word(&raw, 562, 4)?;
             let block = word(&raw, 558, 4)?;
@@ -337,12 +348,30 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_has
                 "REPOSITORY_COMMENT",
             )?;
         }
-        if v == max && let Some(original) = compared {
+        if v == max && let Some((_, _, _, Some(original))) = expected {
             comparison_transition(&raw,original)?;
         }
-        proofs.push(hash(&raw));
+        if v == max {
+            last = Some(hash(&raw));
+        }
     }
-    Ok(proofs.pop().ok_or("REPOSITORY_HEAD")?)
+    Ok((max, last.ok_or("REPOSITORY_HEAD")?))
+}
+
+pub(crate) fn head<R: Read + Seek>(
+    db: &mut R, repo: &mut R, root: &str, actor: &str, peer: &str,
+) -> Check<Value> {
+    let mut client = Source::new(db)?;
+    let mut storage = Source::new(repo)?;
+    let (depot, bound) = linked(&mut client)?;
+    let actors = principal(&mut storage, depot, key(root)?, bound, actor, None, Some(peer), true)?;
+    need(hash(&actors.1) == peer, "REPOSITORY_PEER")?;
+    let (number, record) = version_records(&mut storage, None)?;
+    Ok(json!({
+        "headVersionObserved":number, "versionRecordSha256":record,
+        "databaseBytesRead":client.verify()?["physicalBytesRead"],
+        "repositoryBytesRead":storage.verify()?["physicalBytesRead"]
+    }))
 }
 pub(crate) fn inspect<R: Read + Seek>(file: &mut R, max: u64, scope: &Scope) -> Check<Value> {
     need(matches!(max, 1 | 2), "REPOSITORY_HEAD")?;

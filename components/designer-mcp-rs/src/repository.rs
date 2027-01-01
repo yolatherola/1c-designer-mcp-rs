@@ -8,6 +8,7 @@ use crate::{
 };
 use serde::Deserialize;
 pub(crate) mod actions;
+pub(crate) mod head;
 pub(crate) mod observation;
 use serde_json::{Value, json};
 use std::{
