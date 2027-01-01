@@ -182,6 +182,75 @@ fn external_row(
     Ok(left)
 }
 
+// After a targeted Get the peer's saved root carries an opaque trailer.
+// Check its exact wire format and bind both post-Get observations to it.
+// No other client, table or phase accepts this representation.
+fn received_root(raw: &[u8], root: &str) -> Check<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const ERROR: &str = "REPORT_RECEIVED_ROOT";
+    let prefix = format!("\u{feff}{{2,{root},");
+    let field = std::str::from_utf8(raw).map_err(|_| ERROR)?
+        .strip_prefix(&prefix).and_then(|v| v.strip_suffix('}')).ok_or(ERROR)?;
+    let (a, b) = field.split_once("\r\r\n").ok_or(ERROR)?;
+    need(a.len() == 64 && b.len() == 24, ERROR)?;
+    let encoded = [a, b].concat();
+    let data = STANDARD.decode(&encoded).map_err(|_| ERROR)?;
+    need(data.len() == 64 && STANDARD.encode(data) == encoded, ERROR)?;
+    Ok(hash(raw))
+}
+
+#[cfg(test)]
+#[test]
+fn received_marker_checks_the_exact_root_and_canonical_payload() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let encoded = STANDARD.encode([42; 64]);
+    let (a, b) = encoded.split_at(64);
+    let ok = format!("\u{feff}{{2,root,{a}\r\r\n{b}}}");
+    assert_eq!(received_root(ok.as_bytes(), "root").unwrap(), hash(ok.as_bytes()));
+    assert!(received_root(ok.as_bytes(), "other").is_err());
+    for bad in [ok.replace("\r\r\n", "\n"), ok.replace('=', "?"),
+                ok.replace("{2,", "{1,"), ok.replace('}', ",}"), ok.replace(b, "")] {
+        assert!(received_root(bad.as_bytes(), "root").is_err());
+    }
+}
+
+// Read the descriptor and the complete managed resource together. A peer can
+// change layout without changing the module, so source hashes alone do not suffice.
+pub(crate) fn form_layers<R: Read + Seek>(file: &mut R, root: &str, id: &str, received: bool) -> Check<Value> {
+    need(uuid(id) && uuid(root) && root != id, SCOPE)?;
+    let mut s = Source::new(file)?;
+    let mut proof = json!({});
+    let body_name = format!("{id}.0");
+    let marker = format!("\u{feff}{{2,{root},}}");
+    for (name, index) in [("CONFIG", INDEX), ("CONFIGSAVE", "BYNAMENO_CONFIGSAVE")] {
+        let table = Config::table(&mut s, name, index)?;
+        need(table.record(&mut s, "DynamicallyUpdated", false)?.is_none(),
+            "CONFIG_DYNAMIC_UPDATE_UNSUPPORTED")?;
+        let found = table.record(&mut s, id, false)?.is_some();
+        need(table.record(&mut s, &body_name, false)?.is_some() == found, "REPORT_PARTIAL_FORM")?;
+        if !found {
+            let prefix = Config::name_prefix(id)?;
+            need(!table.names.iter().any(|(key, _)| key.starts_with(&prefix)), "REPORT_SAVED_PARTS")?;
+            proof[name] = Value::Null;
+            continue;
+        }
+        check_saved_names(&table.names, id, true)?;
+        if received && name == "CONFIGSAVE" {
+            let raw = table.inflate(&mut s, "root", 256)?;
+            proof["rootMarkerSha256"] = received_root(&raw, root)?.into();
+        } else {
+            need(table.inflate(&mut s, "root", 128)? == marker.as_bytes(), "REPORT_SAVED_ROOT")?;
+        }
+        let descriptor = table.inflate(&mut s, id, 65536)?;
+        let body = table.inflate(&mut s, &body_name, 65536)?;
+        let text = module_bytes(FORM, &body)?;
+        proof[name] = json!({"descriptor":hash(&descriptor),"body":hash(&body),"module":hash(&text)});
+    }
+    let read = s.verify()?;
+    need(read["physicalBytesRead"].as_u64().is_some_and(|n| n <= 1048576), "REPOSITORY_BUDGET")?;
+    Ok(proof)
+}
+
 fn check_saved_names(names: &Entries<{ KEY+8 }>, id: &str, external: bool) -> Check<()> {
     let prefix = Config::name_prefix(id)?;
     let count = names.iter().filter(|(k,_)| k.starts_with(&prefix)).count();

@@ -158,6 +158,7 @@ impl Job<'_> {
             same_record(before, post, "target")?;
         }
         if self.action == Action::Get {
+            need(post["pair"] == final_state["pair"], "REPOSITORY_PAIR_DRIFT")?;
             for k in [
                 "versionRecordSha256",
                 "newVersionMembers",

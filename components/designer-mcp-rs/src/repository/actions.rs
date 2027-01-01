@@ -624,7 +624,8 @@ impl<'a> Job<'a> {
             }
             same_record(&before, &record, "control")?;
             if self.action == Action::Get {
-                self.plan.verify_pair(&record["pair"], after)?;
+                self.plan.verify_clients(&record["pair"], &record["target"]["history"],
+                    &self.reader.p.targets[0].object_uuid, after)?;
             }
             if after {
                 same_record(&post, &record, "target")?;

@@ -21,7 +21,7 @@ impl Form {
         need(identifier(&self.report) && identifier(&self.name)
             && hex(&self.initial_pack[0],40) && hex(&self.initial_pack[1],64)
             && p.targets[0].class_uuid == FORM && p.targets[1].class_uuid == REPORT
-            && plan.module.is_empty() && plan.document.is_empty() && plan.receive.is_none()
+            && plan.module.is_empty() && plan.document.is_empty()
             && plan.baseline.len() == 3 && self.files().iter().all(|n|
                 plan.baseline.get(n).is_some_and(|pin| hex(pin,64))), SCOPE)
     }
@@ -139,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn parent_archive_must_be_pinned_and_peer_get_is_not_in_scope() {
+    fn parent_archive_must_be_pinned_and_release_cannot_receive() {
         let (mut a,p)=plan();
         a.managed_report_form.as_mut().unwrap().initial_pack[1]="a".repeat(63);
         assert_eq!(a.validate(&p),Err(SCOPE));
@@ -152,6 +152,55 @@ mod tests {
             "login":"Other","getId":"4".repeat(32),"databaseId":[2,1],"actorSha256":"c".repeat(64)
         })).unwrap());
         assert_eq!(a.validate(&p),Err(SCOPE));
+    }
+
+    #[test]
+    fn managed_get_requires_a_commit_and_complete_initial_resource() {
+        let (mut plan, p) = plan();
+        plan.release_id.clear();
+        plan.change = Some(Change { save_id:"2".repeat(32), commit_id:"3".repeat(32),
+            next_sha256:"b".repeat(64), comment:"One form".into() });
+        let mut peer = json!({"login":"Other","getId":"4".repeat(32),
+            "databaseId":[2,1],"actorSha256":"c".repeat(64)});
+        for pin in [Value::Null, json!("d".repeat(63)), json!("z".repeat(64))] {
+            peer["initialFormBodySha256"] = pin;
+            plan.receive = Some(serde_json::from_value(peer.clone()).unwrap());
+            assert_eq!(plan.validate(&p), Err(SCOPE));
+        }
+        peer["initialFormBodySha256"] = json!("d".repeat(64));
+        plan.receive = Some(serde_json::from_value(peer).unwrap());
+        plan.validate(&p).unwrap();
+        let desc = "e".repeat(64);
+        let history = json!({"version":2,"newVersionMembers":["child"],"content":{
+            "savedResourcesCompared":true,"storedModuleSha256":"b".repeat(64),
+            "savedResources":{"child":desc,"child.0":"f".repeat(64)}}});
+        let before = json!({"descriptor":desc,"body":"d".repeat(64),"module":"a".repeat(64)});
+        let saved = json!({"descriptor":desc,"body":"f".repeat(64),"module":"b".repeat(64)});
+        for after in [false, true] {
+            let mut pair = json!({"peerControl":"free","peerBindingVerified":true,
+                "database":{"CONFIG":before,"CONFIGSAVE":saved},
+                "peer":{"CONFIG":null,"CONFIGSAVE":if after { &saved } else { &before }}});
+            if after {
+                assert!(plan.verify_clients(&pair, &history, "child", true).is_err());
+                pair["peer"]["rootMarkerSha256"] = json!("1".repeat(64));
+            }
+            plan.verify_clients(&pair, &history, "child", after).unwrap();
+            assert!(plan.verify_clients(&pair, &history, "child", !after).is_err());
+            for path in ["/peer/CONFIGSAVE/body", "/peer/CONFIGSAVE/descriptor",
+                         "/peer/CONFIGSAVE/module", "/peer/CONFIG", "/peerControl",
+                         "/database/CONFIG/body", "/database/CONFIGSAVE/body","/peerBindingVerified"] {
+                let mut drift = pair.clone();
+                *drift.pointer_mut(path).unwrap() = json!("0".repeat(64));
+                assert_eq!(plan.verify_clients(&drift, &history, "child", after),
+                    Err("REPOSITORY_PAIR_DRIFT"));
+            }
+            for path in ["/newVersionMembers", "/content/savedResourcesCompared",
+                         "/content/storedModuleSha256", "/content/savedResources/child.0"] {
+                let mut wrong = history.clone();
+                *wrong.pointer_mut(path).unwrap() = Value::Null;
+                assert!(plan.verify_clients(&pair, &wrong, "child", after).is_err());
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,13 @@
 # История изменений / Changelog
 
+## 2027-01-02
+
+### Получение формы вторым пользователем / Receive a managed form
+
+В учебной паре 8.3.18 второй пользователь может получить одну существующую форму отчёта по квитанции версии 2. Сервер сверяет разметку и текст в обеих копиях, привязку пользователей и свободного родителя. Получение требует отдельного разрешения. Проверки правил работают без 1С, операция требует отдельного стенда.
+
+The second user of an isolated 8.3.18 training pair can receive one existing report form with a version 2 receipt. The server verifies both client bindings, the free parent, layout and module contents. Get requires separate permission. Offline tests cover the rules. Actual transfers require a dedicated fixture.
+
 ## 2027-01-01
 
 ### Модуль формы отчёта в учебном хранилище / Report form module in a training repository

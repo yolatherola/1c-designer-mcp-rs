@@ -1,5 +1,5 @@
 //! Only the second bound client may receive the exact verified commit.
-//! The principal's own control capture is foreign to this client.
+//! The control is foreign for common modules and free for report forms.
 use super::*;
 
 #[derive(Deserialize)]
@@ -9,10 +9,16 @@ pub(super) struct Peer {
     pub(super) get_id: String,
     actor_sha256: String,
     database_id: [u64; 2],
+    initial_form_body_sha256: Option<String>,
 }
 impl Peer {
     pub(super) fn validate(&self, plan: &Plan, p: &Settings) -> Check<()> {
         let change = plan.change()?;
+        match (&plan.managed_report_form, &self.initial_form_body_sha256) {
+            (Some(_), Some(pin)) => need(hex(pin, 64), SCOPE)?,
+            (None, None) => {}
+            _ => return Err(SCOPE),
+        }
         need(
             identifier(&self.login)
                 && self.login.to_lowercase() != plan.login.to_lowercase()
@@ -29,7 +35,51 @@ impl Peer {
     }
 }
 impl Plan {
-    pub(super) fn verify_pair(&self, pair: &Value, after: bool) -> Check<()> {
+    fn peer_control(&self) -> &'static str {
+        if self.managed_report_form.is_some() { "free" } else { "foreign" }
+    }
+
+    pub(super) fn verify_clients(
+        &self, pair: &Value, history: &Value, id: &str, after: bool,
+    ) -> Check<()> {
+        if self.managed_report_form.is_none() {
+            return self.verify_pair(pair, after);
+        }
+        let peer = self.receive.as_ref().ok_or(SCOPE)?;
+        let original = peer.initial_form_body_sha256.as_deref().ok_or(SCOPE)?;
+        let old = self.baseline.get(&self.load_files()[1]).ok_or(SCOPE)?;
+        let next = &self.change()?.next_sha256;
+        let content = &history["content"];
+        let resources = &content["savedResources"];
+        let descriptor = resources[id].as_str().ok_or(SCOPE)?;
+        let body = resources[format!("{id}.0")].as_str().ok_or(SCOPE)?;
+        need(
+            history["version"] == 2 && history["newVersionMembers"] == json!([id])
+                && content["savedResourcesCompared"] == true
+                && content["storedModuleSha256"] == *next
+                && resources.as_object().is_some_and(|r| r.len() == 2)
+                && hex(descriptor, 64) && hex(body, 64) && body != original,
+            "REPOSITORY_FORM_HISTORY",
+        )?;
+        let prior = json!({"descriptor":descriptor,"body":original,"module":old});
+        let saved = json!({"descriptor":descriptor,"body":body,"module":next});
+        let mut secondary = json!({"CONFIG":null,"CONFIGSAVE":if after { &saved } else { &prior }});
+        if after {
+            let marker = &pair["peer"]["rootMarkerSha256"];
+            need(marker.as_str().is_some_and(|s| hex(s, 64)), "REPOSITORY_PAIR_DRIFT")?;
+            secondary["rootMarkerSha256"] = marker.clone();
+        }
+        need(
+            *pair == json!({
+                "database":{"CONFIG":prior,"CONFIGSAVE":saved},
+                "peer":secondary,
+                "peerBindingVerified":true,"peerControl":"free"
+            }),
+            "REPOSITORY_PAIR_DRIFT",
+        )
+    }
+
+    fn verify_pair(&self, pair: &Value, after: bool) -> Check<()> {
         let old = self
             .baseline
             .get(&paths(&self.module, &self.document)[1])
@@ -77,7 +127,8 @@ impl Job<'_> {
                         )
                     };
                     check(db, secondary, repo)?;
-                    for (i, key, owner) in [(0, "target", "free"), (1, "control", "foreign")] {
+                    let control = self.plan.peer_control();
+                    for (i, key, owner) in [(0, "target", "free"), (1, "control", control)] {
                         let target = &p.targets[i];
                         let t = Target {
                             object_uuid: target.object_uuid.clone(),
@@ -99,15 +150,19 @@ impl Job<'_> {
                             "REPOSITORY_PEER_CAPTURE",
                         )?;
                     }
-                    let module = |f: &mut File| {
+                    let id = &p.targets[0].object_uuid;
+                    let module = |f: &mut File, received: bool| {
+                        if self.plan.managed_report_form.is_some() {
+                            return repository::history::report::form_layers(f, &p.root_uuid, id, received);
+                        }
                         crate::storage::repository_module(
                             f,
                             &p.targets[0].object_uuid,
                             &self.plan.module,
                         )
                     };
-                    let pair = json!({"database":module(db)?,"peer":module(secondary)?,"peerBindingVerified":true,"peerControl":"foreign"});
-                    self.plan.verify_pair(&pair, after)?;
+                    let pair = json!({"database":module(db, false)?,"peer":module(secondary, after)?,"peerBindingVerified":true,"peerControl":control});
+                    self.plan.verify_clients(&pair, &state["target"]["history"], id, after)?;
                     check(db, secondary, repo)?;
                     Ok(pair)
                 })
