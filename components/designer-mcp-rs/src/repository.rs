@@ -212,7 +212,8 @@ impl Reader {
                     p.actions.as_ref().map(|plan| plan.login.as_str()),
                 )?;
                 if id == p.targets[0].object_uuid
-                    && let Some(change) = p.actions.as_ref().and_then(|a| a.change.as_ref())
+                    && let Some(plan) = &p.actions
+                    && (plan.change.is_some() || plan.managed_report_form.is_some())
                 {
                     let scope = repository::history::Scope {
                         root: &p.root,
@@ -220,10 +221,16 @@ impl Reader {
                         module: id,
                         document: &p.targets[1].object_uuid,
                         actor: &p.actor_sha256,
-                        comment: &change.comment,
-                        next: &change.next_sha256,
+                        comment: plan.change.as_ref().map_or("", |c| c.comment.as_str()),
+                        next: plan.change.as_ref().map_or("", |c| c.next_sha256.as_str()),
                     };
-                    let history = repository::history::inspect(repo, selected.version, &scope)?;
+                    let history = if let Some(form) = &plan.managed_report_form {
+                        repository::history::report::existing_form(
+                            db, repo, selected.version, &scope, &form.report, &form.name, &form.initial_pack,
+                        )?
+                    } else {
+                        repository::history::inspect(repo, selected.version, &scope)?
+                    };
                     let usage =
                         |v: &Value| v["physicalBytesRead"].as_u64().ok_or("REPOSITORY_BUDGET");
                     need(

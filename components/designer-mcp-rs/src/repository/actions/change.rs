@@ -1,4 +1,4 @@
-//! A sealed two-file common module payload, plus a four-file comparison set.
+//! A sealed two-file module payload with a separate comparison set.
 //! Capture, save and commit are distinct operations with independent grants.
 use super::*;
 
@@ -21,7 +21,7 @@ impl Change {
                 && p.release_id.is_empty(),
             SCOPE,
         )?;
-        let bsl = paths(&p.module, &p.document)[1].clone();
+        let [_, bsl] = p.load_files();
         need(
             hex(&self.next_sha256, 64)
                 && p.baseline.get(&bsl).is_some_and(|h| *h != self.next_sha256),
@@ -49,7 +49,7 @@ impl Plan {
     }
     pub(super) fn updated(&self) -> Check<BTreeMap<String, String>> {
         let mut files = self.baseline.clone();
-        let name = &paths(&self.module, &self.document)[1];
+        let name = &self.load_files()[1];
         need(
             files
                 .insert(name.clone(), self.change()?.next_sha256.clone())
@@ -61,7 +61,7 @@ impl Plan {
     pub(super) fn payload(&self, root: &Path) -> Check<PathBuf> {
         let dir = root.join("repository-source");
         let updated = self.updated()?;
-        let [xml, bsl, ..] = paths(&self.module, &self.document);
+        let [xml, bsl] = self.load_files();
         let expected = BTreeMap::from([
             (xml.clone(), updated[&xml].clone()),
             (bsl.clone(), updated[&bsl].clone()),
@@ -93,7 +93,7 @@ impl Job<'_> {
         let p = &self.reader.p;
         let base = self.plan.payload(&p.root)?;
         guards.push(directory(&base)?);
-        let [xml, bsl, ..] = paths(&self.plan.module, &self.plan.document);
+        let [xml, bsl] = self.plan.load_files();
         for path in [base.join(xml), base.join(bsl)] {
             guards.push(held(&path)?);
         }
@@ -106,9 +106,10 @@ impl Job<'_> {
         post: &Value,
         final_state: &Value,
     ) -> Check<()> {
-        let Some(change) = self.plan.change.as_ref() else {
+        let change = self.plan.change.as_ref();
+        if change.is_none() && self.plan.managed_report_form.is_none() {
             return Ok(());
-        };
+        }
         for (row, after) in [(before, false), (post, true), (final_state, true)] {
             let history = &row["target"]["history"];
             let published = self.action.version(after) == 2;
@@ -129,7 +130,7 @@ impl Job<'_> {
                 need(
                     history["newVersionMembers"] == json!([target])
                         && history["authorAndCommentVerified"] == true
-                        && history["content"]["storedModuleSha256"] == change.next_sha256,
+                        && history["content"]["storedModuleSha256"] == change.ok_or(UNKNOWN)?.next_sha256,
                     UNKNOWN,
                 )?;
             } else {

@@ -20,6 +20,7 @@ use windows_sys::Win32::{
 };
 
 mod change;
+mod form;
 mod receive;
 use receive::Peer;
 pub(crate) const GET: &str = "get_repository_module";
@@ -91,8 +92,11 @@ pub(crate) fn tool(name: &str) -> Option<Tool> {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Plan {
     pub(super) login: String,
+    #[serde(default)]
     module: String,
+    #[serde(default)]
     document: String,
+    pub(super) managed_report_form: Option<form::Form>,
     lock_id: String,
     #[serde(default)]
     release_id: String,
@@ -118,21 +122,27 @@ impl Plan {
     pub(super) fn validate(&self, p: &Settings) -> Check<()> {
         need(
             p.client == "database"
-                && p.targets[0].class_uuid == MODULE
-                && p.targets[1].class_uuid == DOCUMENT
                 && p.targets.iter().all(|t| t.version == 1)
                 && identifier(&self.login)
-                && identifier(&self.module)
-                && identifier(&self.document)
                 && hex(&self.lock_id, 32)
                 && (self.change.is_some() || hex(&self.release_id, 32))
-                && self.lock_id != self.release_id
+                && self.lock_id != self.release_id,
+            SCOPE,
+        )?;
+        if let Some(form) = &self.managed_report_form {
+            form.validate(self, p)?;
+        } else {
+            need(p.targets[0].class_uuid == MODULE
+                && p.targets[1].class_uuid == DOCUMENT
+                && identifier(&self.module)
+                && identifier(&self.document)
                 && self.baseline.len() == 4
                 && paths(&self.module, &self.document)
                     .iter()
                     .all(|n| self.baseline.get(n).is_some_and(|v| hex(v, 64))),
-            SCOPE,
-        )?;
+                SCOPE,
+            )?;
+        }
         if let Some(change) = &self.change {
             change.validate(self)?;
         }
@@ -143,6 +153,9 @@ impl Plan {
         Ok(())
     }
     fn select(&self, write: bool) -> String {
+        if let Some(form) = &self.managed_report_form {
+            return form.selector(write);
+        }
         if write {
             format!(
                 "\u{feff}<?xml version=\"1.0\"?><Objects xmlns=\"http://v8.1c.ru/8.3/config/objects\" version=\"1.0\"><Object fullName=\"CommonModule.{}\" includeChildObjects=\"false\"/></Objects>",
@@ -157,6 +170,9 @@ impl Plan {
     }
     fn verify(&self, dir: &Path, p: &Settings) -> Check<()> {
         exact_files(dir, &self.baseline).map_err(|_| SOURCE)?;
+        if let Some(form) = &self.managed_report_form {
+            return form.verify(dir, self, p);
+        }
         let names = paths(&self.module, &self.document);
         for (i, (kind, name)) in [("CommonModule", &self.module), ("Document", &self.document)]
             .into_iter()
@@ -372,7 +388,7 @@ impl<'a> Job<'a> {
                 "REPOSITORY_CAPTURE_CHANGED"
             },
         )?;
-        need(control["capture"] == "owned", "REPOSITORY_CONTROL_CHANGED")?;
+        need(control["capture"] == self.plan.control_state(), "REPOSITORY_CONTROL_CHANGED")?;
         let mut current = json!({"target":target,"control":control});
         if self.action == Action::Get {
             current["pair"] = self.pair(&current, after)?;
@@ -382,7 +398,7 @@ impl<'a> Job<'a> {
             for key in ["target", "control"] {
                 same_record(&current, &previous, key)?;
             }
-            if self.plan.change.is_some() {
+            if self.plan.change.is_some() || self.plan.managed_report_form.is_some() {
                 for k in ["baseHistorySha256", "versionRecordSha256"] {
                     need(
                         current["target"]["history"][k] == previous["target"]["history"][k],
@@ -395,7 +411,7 @@ impl<'a> Job<'a> {
     }
     fn selection(&self, write: bool) -> String {
         if write && self.action == Action::Save {
-            format!("\u{feff}CommonModules/{}.xml\r\n", self.plan.module)
+            format!("\u{feff}{}\r\n", self.plan.load_files()[0])
         } else {
             self.plan.select(write)
         }
@@ -588,7 +604,7 @@ impl<'a> Job<'a> {
                 let state = if i == 0 {
                     self.action.state(after)
                 } else {
-                    "owned"
+                    self.plan.control_state()
                 };
                 need(
                     v["capture"] == state
@@ -833,6 +849,7 @@ mod tests {
             login: "TestOne".into(),
             module: "ОбщийМодуль".into(),
             document: "Контроль".into(),
+            managed_report_form: None,
             lock_id: "1".repeat(32),
             release_id: "2".repeat(32),
             change: None,

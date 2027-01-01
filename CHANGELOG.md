@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Модуль формы отчёта в учебном хранилище / Report form module in a training repository
+
+В режиме `managedReportForm` сервер проверяет связь существующей формы с отчётом и сохраняет только её модуль. Захват и помещение ограничены одним UUID. Проверка версии сверяет архивное описание формы и новый внешний ресурс с сохранённой конфигурацией. Отдельная учебная пара 8.3.18 нужна для операций с хранилищем. Проверки правил запускаются из чистого клона.
+
+The `managedReportForm` profile binds a single existing form to its parent report. Capture, save and commit have separate grants. Version verification checks both the archived descriptor and the changed resource against the saved configuration. Offline tests run from a clean clone. Repository operations require a separate 8.3.18 training pair.
+
 ### Применение модулей на учебной базе / Isolated module application
 
 Отдельный профиль v4 поддерживает применение изменений модулей форм, объектов и веб-сервиса. Неизменные файлы для загрузки управляемой формы сверяются с исходным снимком. Профиль v3 остаётся доступен только для подготовки. Автономные тесты не требуют 1С, для запуска платформы нужен отдельный стенд.

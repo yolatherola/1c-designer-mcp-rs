@@ -4,9 +4,9 @@
 use super::*;
 
 const CONFIG: &str = "cf4abeab-37b2-11d4-940f-008048da11f9";
-const REPORT: &str = "631b75a0-29e2-11d6-a3c7-0050bae0a776";
+pub(crate) const REPORT: &str = "631b75a0-29e2-11d6-a3c7-0050bae0a776";
 const TEMPLATE: &str = "3daea016-69b7-4ed4-9453-127911372fe6";
-const FORM: &str = "a3b368c0-29e2-11d6-a3c7-0050bae0a776";
+pub(crate) const FORM: &str = "a3b368c0-29e2-11d6-a3c7-0050bae0a776";
 const SCOPE: &str = "REPORT_HISTORY_SCOPE";
 
 pub(crate) struct Request<'a> {
@@ -64,6 +64,72 @@ fn select<'a>(q: &'a Request<'_>) -> Check<Vec<Member<'a>>> {
             parent: report, revision: 1 });
     }
     Ok(result)
+}
+
+// An existing form advances alone from revision 1 to 2. Unlike adding a
+// new form, neither the report nor the configuration root gets a revision.
+pub(crate) fn existing_form<R: Read + Seek>(
+    db: &mut R, repo: &mut R, max: u64, scope: &Scope, report: &str, form: &str,
+    pack: &[String;2],
+) -> Check<Value> {
+    need(max == 1 || (max == 2 && !scope.comment.is_empty() && !scope.next.is_empty()), SCOPE)?;
+    let mut s = Source::new(repo)?;
+    let head = version(&mut s,max,scope.actor,&hash(scope.comment.as_bytes()),None)?;
+    let expected = if max==2 {vec![key(scope.module)?]} else {vec![]};
+    let (data,index,_) = members(&mut s,max,expected)?;
+    let parent = Member {selector:report,uuid:scope.document,class:REPORT,
+        parent:key(scope.root_uuid)?,revision:1};
+    let child = Member {selector:form,uuid:scope.module,class:FORM,
+        parent:key(scope.document)?,revision:max};
+    let mut base = Vec::new();
+    let mut original = None;
+    for member in [&parent,&child] {
+        let id = key(member.uuid)?;
+        let mut revision = 0;
+        for (k,n) in index.iter().filter(|(k,_)| k[..16]==id) {
+            revision += 1;
+            need(revision<=member.revision && number(&k[16..])?==revision, "REPORT_HISTORY_SEQUENCE")?;
+            let row = data.read(&mut s,n*629,597)?;
+            check_row(&row,member,revision,revision)?;
+            if revision==1 {base.extend_from_slice(&row);}
+            if member.class==FORM {
+                let trailer=data.read(&mut s,n*629+597,32)?;
+                let address=descriptor_address(&trailer)?;
+                if revision==1 { original=Some(address.to_vec()); }
+                else { need(original.as_deref()==Some(address), "REPORT_DESCRIPTOR_DRIFT")?; }
+            }
+        }
+        need(revision==member.revision, "REPORT_HISTORY_REVISION")?;
+    }
+    let objects = scope.root.join("fixture-repository/data/objects");
+    let address=original.ok_or(SCOPE)?;
+    let descriptor=inflate_external(&archive(&objects,pack,&address)?)?;
+    let content = if max==2 {
+        let mut client = Source::new(db)?;
+        let mut resources = Resources::open(&mut client,scope.root_uuid)?;
+        check_saved_names(&resources.main.names,child.uuid,true)?;
+        let saved=resources.main.inflate(&mut client,child.uuid,65536)?;
+        resources.hashes.insert(child.uuid.into(),compare(&saved,&descriptor)?);
+        let ext = external_index(&mut s)?;
+        need(ext.data.len % 327 == 0, "REPORT_EXTERNAL_INDEX")?;
+        let row = external_row(&ext.by_id,&ext.by_ext,ext.data.len/327,&child,max)?.ok_or(SCOPE)?;
+        let payload = read_external(&mut s,&ext.data,row,child.uuid,max,&objects)?;
+        let stored = resources.verify(&mut client,&format!("{}.0",child.uuid),payload)?;
+        let text = module_bytes(FORM,&stored)?;
+        need(hash(&text)==scope.next, "REPOSITORY_MODULE_DRIFT")?;
+        resources.finish(None)?;
+        let read = client.verify()?;
+        // Physical read counts can vary with packing and are not part of
+        // the immutable content digest.
+        need(read["physicalBytesRead"].as_u64().is_some_and(|b|b<=1048576),SCOPE)?;
+        json!({"storedModuleSha256":hash(&text),"textBytes":text.len(),
+            "savedResourcesCompared":true,"savedResources":resources.hashes})
+    } else {Value::Null};
+    need(inflate_external(&archive(&objects,pack,&address)?)?==descriptor,PACK)?;
+    let ids = if max==2 {vec![scope.module]} else {vec![]};
+    Ok(json!({"version":max,"versionRecordSha256":head,"baseHistorySha256":hash(&base),
+        "newVersionMembers":ids,"historyRows":max+1,"parentUuid":scope.document,
+        "authorAndCommentVerified":max==2,"content":content,"read":s.verify()?}))
 }
 
 fn check_row(row: &[u8], m: &Member<'_>, v: u64, revision: u64) -> Check<()> {
@@ -201,15 +267,19 @@ fn check_module(
     Ok(Some((path,digest)))
 }
 
-// The initial two-entry teaching archive is indexed separately. Only the
-// selected compressed descriptor is read. No full archive read or directory scan.
+// Check the pinned table of contents and entry boundaries. Read the selected
+// descriptor only, never the entire pack or the other object payloads.
 const PACK: &str = "REPORT_PARENT_PACK";
 
 fn archive_entry<R: Read + Seek>(source: &mut R, index: &[u8], id: &str, address: &[u8]) -> Check<Vec<u8>> {
-    need(index.len() == 108 && index[..12] == [17,34,51,68,2,0,0,0,2,0,0,0]
-        && index[12..32] < index[40..60], PACK)?;
-    verify_address(&index[..88],&index[88..])?;
-    let tag = index[68..88].iter().map(|b| format!("{b:02x}")).collect::<String>();
+    need(index.len() >= 108 && index[..8] == [17,34,51,68,2,0,0,0],PACK)?;
+    let count=word(index,8,4)?;
+    need((2..=64).contains(&count) && index.len()==52+28*count,PACK)?;
+    let end=12+28*count;
+    let records=&index[12..end];
+    let trailer=&index[end..end+20];
+    verify_address(&index[..end+20],&index[end+20..])?;
+    let tag = trailer.iter().map(|b| format!("{b:02x}")).collect::<String>();
     need(tag == id,PACK)?;
     let len = source.seek(SeekFrom::End(0)).map_err(|_|PACK)?;
     need((50..=131120).contains(&len),PACK)?;
@@ -220,9 +290,14 @@ fn archive_entry<R: Read + Seek>(source: &mut R, index: &[u8], id: &str, address
         source.read_exact(&mut bytes).map_err(|_|PACK)?;
         Ok(bytes)
     };
-    need(read(0,12)? == [68,51,34,17,1,0,0,0,2,0,0,0]
-        && read(len as usize-20,20)? == index[68..88], PACK)?;
-    let mut parts = [(word(index,32,8)?,&index[12..32]),(word(index,60,8)?,&index[40..60])];
+    let header=read(0,12)?;
+    need(header[..8] == [68,51,34,17,1,0,0,0] && header[8..]==index[8..12]
+        && read(len as usize-20,20)? == trailer, PACK)?;
+    let mut parts=Vec::with_capacity(count);
+    for row in records.chunks_exact(28) {
+        parts.push((word(row,20,8)?,&row[..20]));
+    }
+    need(parts.windows(2).all(|p|p[0].1<p[1].1),PACK)?;
     parts.sort_by_key(|p| p.0);
     let mut cursor = 12;
     let mut selected = None;
@@ -248,7 +323,7 @@ fn archive(objects: &Path, pack: &[String;2], address: &[u8]) -> Check<Vec<u8>> 
     let [id,pin] = pack;
     need(profile::hex(id,40) && profile::hex(pin,64),PACK)?;
     let base = objects.parent().ok_or(PACK)?.join("pack").join(format!("pack-{id}"));
-    let index = profile::pinned(&base.with_extension("ind"),pin,108)?;
+    let index = profile::pinned(&base.with_extension("ind"),pin,52+28*64)?;
     let path = base.with_extension("pck");
     profile::local(&path)?;
     let file = OpenOptions::new().read(true).share_mode(0)
