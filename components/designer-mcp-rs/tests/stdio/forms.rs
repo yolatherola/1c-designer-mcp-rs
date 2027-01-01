@@ -89,6 +89,33 @@ impl Fixture {
     }
 }
 
+#[test]
+fn forms_plan_maximum_batch_rejects_profile_and_cross_plan_substitution() {
+    let (mut f,a) = planned(&["Report";32],"2.20");
+    let mut c = f.start(false);
+    let plan = c.call(PLAN,a.clone(),false);
+    assert_eq!(plan["plan"]["changedPaths"].as_array().unwrap().len(),64);
+    assert_eq!(plan["plan"]["payload"].as_array().unwrap().len(),96);
+    let args = freeze_args(&f,&plan);
+    let path = f.dir.join("profile.json");
+    let original = fs::read(&path).unwrap();
+    fs::write(&path,b"changed").unwrap();
+    assert_eq!(c.call(FREEZE,args.clone(),true)["code"],"FORM_PACKAGE_DRIFT");
+    fs::write(&path,original).unwrap();
+    c.finish();
+    f.p["planName"] = json!("Another");
+    let mut other = f.start(false);
+    assert_eq!(other.call(FREEZE,args.clone(),true)["code"],"FORM_PLAN_NOT_READY");
+    other.finish();
+    assert!(!f.bundle().exists());
+    f.p["planName"] = a["name"].clone();
+    let mut next = f.start(false);
+    let result = next.call(FREEZE,args,false);
+    assert_eq!(result["formCount"],32);
+    assert_eq!(result["change"]["payload"],plan["plan"]["payload"]);
+    next.finish();
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.dir).unwrap();
@@ -285,4 +312,164 @@ fn forms_existing_destination_is_never_repaired() {
     assert_eq!(c.call(SINGLE,f.a.clone(),true)["code"],"FORM_PACKAGE_OUTCOME_UNKNOWN");
     assert_eq!(fs::read_dir(f.bundle()).unwrap().count(),0);
     c.finish();
+}
+
+const PLAN:&str = "plan_change";
+const FREEZE:&str = "prepare_forms_from_plan";
+
+fn planned(kinds:&[&str], version:&str) -> (Fixture,Value) {
+    let mut f = Fixture::new(kinds, version);
+    f.p["mode"] = json!("plan");
+    f.p["planName"] = json!("Review_1");
+    let mut paths = Vec::new();
+    for (n,kind) in kinds.iter().enumerate() {
+        let base = if *kind=="Configuration" {format!("CommonForms/Форма{n:02}")}
+            else {format!("{kind}s/Demo/Forms/Форма{n:02}")};
+        paths.push(format!("{base}/Ext/Form.xml"));
+        paths.push(format!("{base}/Ext/Form/Module.bsl"));
+    }
+    let a = json!({"gitBase":f.p["validationBaseCommit"],"name":f.p["planName"],"changedPaths":paths});
+    (f,a)
+}
+
+fn freeze_args(f:&Fixture, plan:&Value) -> Value {
+    json!({"baselineRoot":f.p["savedRoot"],"planOperationId":plan["operationId"],"fingerprint":plan["fingerprint"]})
+}
+
+#[test]
+fn forms_plan_survives_restart_and_matches_existing_batch_contract() {
+    for version in ["2.11","2.20"] {
+        let (f, mut a) = planned(&["Document","Configuration","Report","Report"],version);
+        let mut c = f.start(false);
+        let list = c.rpc("tools/list",json!({}));
+        let mut tools = list["result"]["tools"].as_array().unwrap().iter()
+            .map(|t|t["name"].as_str().unwrap()).collect::<Vec<_>>();
+        tools.sort();
+        assert_eq!(tools,["designer_status",PLAN,FREEZE]);
+        let plan = c.call(PLAN,a.clone(),false);
+        assert_eq!(plan["state"],"Succeeded");
+        assert_eq!(plan["plan"]["changedPaths"].as_array().unwrap().len(),8);
+        assert!(!f.bundle().exists());
+        a["changedPaths"].as_array_mut().unwrap().reverse();
+        assert_eq!(c.call(PLAN,a.clone(),false),plan);
+        c.finish();
+
+        let mut next = f.start(false);
+        let args = freeze_args(&f,&plan);
+        let result = next.call(FREEZE,args.clone(),false);
+        assert_eq!(result["prepared"],true);
+        assert_eq!(result["configurationWrites"],0);
+        assert_eq!(result["baselineVerified"],false);
+        assert_eq!(result["fingerprint"],plan["fingerprint"]);
+        let change = &result["change"];
+        assert_eq!(change["fingerprint"],plan["plan"]["batchFingerprint"]);
+        assert_eq!(change["kind"],"managed-form-batch");
+        assert_eq!(change["payload"].as_array().unwrap().len(),12);
+        assert_eq!(change["payload"],plan["plan"]["payload"]);
+        assert_eq!(change["captureObjects"],plan["plan"]["captureObjects"]);
+        assert_eq!(change["captureObjects"].as_array().unwrap().len(),4);
+        for name in ["Documents/Demo.xml","Reports/Demo.xml","Configuration.xml"] {
+            assert!(!f.bundle().join("source").join(name).exists());
+        }
+        assert_eq!(next.call(FREEZE,args.clone(),false),result);
+        next.finish();
+
+        let mut review = f.start(true);
+        assert_eq!(review.call(PLAN,a,false),plan);
+        assert_eq!(review.call(FREEZE,args.clone(),false)["change"]["status"],"verified");
+        let extra = f.bundle().join("source/extra.xml");
+        fs::write(&extra,b"foreign").unwrap();
+        assert_eq!(review.call(FREEZE,args,true)["code"],"FORM_PACKAGE_MISMATCH");
+        assert_eq!(fs::read(extra).unwrap(),b"foreign");
+        review.finish();
+    }
+}
+
+#[test]
+fn forms_plan_requires_exact_diff_and_rejects_mixed_scope() {
+    let (f,a) = planned(&["Report"],"2.11");
+    let mut c = f.start(false);
+    let paths = &a["changedPaths"];
+    for invalid in [json!([paths[1]]),json!([paths[0]]),json!([paths[0],paths[1],paths[1]]),
+        json!([paths[0],paths[1],f.parent]),json!([paths[0],paths[1],"Configuration.xml"]),
+        json!([paths[0],"../elsewhere"]),json!([paths[1],format!("{}.xml",f.base)])] {
+        let mut bad = a.clone();
+        bad["changedPaths"] = invalid;
+        assert_eq!(c.call(PLAN,bad,true)["code"],"FORM_PLAN_SCOPE");
+    }
+    for key in ["name","gitBase","objects","apply"] {
+        let mut bad = a.clone();
+        bad[key] = json!("wrong");
+        assert_eq!(c.call(PLAN,bad,true)["code"],"FORM_PLAN_SCOPE");
+    }
+    assert_eq!(fs::read_dir(f.dir.join("out")).unwrap().count(),0);
+    c.finish();
+}
+
+#[test]
+fn forms_plan_rejects_foreign_or_missing_plan_and_never_repairs_files() {
+    let (f,a) = planned(&["Catalog"],"2.20");
+    let path = f.dir.join("out").join(format!("{ID}.plan.json"));
+    let mut review = f.start(true);
+    assert_eq!(review.call(PLAN,a.clone(),true)["code"],"FORM_PLAN_NOT_READY");
+    review.finish();
+    assert!(!path.exists());
+    let mut c = f.start(false);
+    let plan = c.call(PLAN,a.clone(),false);
+    let args = freeze_args(&f,&plan);
+    for key in ["planOperationId","fingerprint","baselineRoot","apply"] {
+        let mut bad = args.clone();
+        bad[key] = json!("foreign");
+        assert_eq!(c.call(FREEZE,bad,true)["code"],"FORM_PLAN_NOT_READY");
+    }
+    fs::write(&path,b"partial").unwrap();
+    assert_eq!(c.call(FREEZE,args.clone(),true)["code"],"FORM_PLAN_NOT_READY");
+    assert_eq!(c.call(PLAN,a.clone(),true)["code"],"FORM_PLAN_NOT_READY");
+    c.finish();
+    let mut next = f.start(false);
+    assert_eq!(next.call(PLAN,a,true)["code"],"FORM_PLAN_ALREADY_EXISTS");
+    assert_eq!(fs::read(&path).unwrap(),b"partial");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(next.call(FREEZE,args,true)["code"],"FORM_PLAN_NOT_READY");
+    assert!(!f.bundle().exists());
+    next.finish();
+}
+
+#[test]
+fn forms_plan_rechecks_both_snapshots_before_creating_any_bundle() {
+    let (f,a) = planned(&["DataProcessor"],"2.11");
+    let mut c = f.start(false);
+    let plan = c.call(PLAN,a,false);
+    let args = freeze_args(&f,&plan);
+    for root in ["source","saved"] {
+        for rel in [&f.parent, &format!("{}.xml",f.base), &format!("{}/Ext/Form.xml",f.base),
+                    &format!("{}/Ext/Form/Module.bsl",f.base)] {
+            let path = f.dir.join(root).join(rel);
+            let original = fs::read(&path).unwrap();
+            fs::write(&path,b"drift").unwrap();
+            assert_eq!(c.call(FREEZE,args.clone(),true)["code"],"FORM_PACKAGE_DRIFT");
+            assert!(!f.bundle().exists());
+            fs::write(&path,original).unwrap();
+        }
+    }
+    c.finish();
+}
+
+#[test]
+fn forms_plan_handles_only_changed_file_but_always_freezes_three() {
+    for index in 0..2 {
+        let (mut f,mut a) = planned(&["Report"],"2.11");
+        let unchanged = a["changedPaths"].as_array_mut().unwrap().remove(index);
+        let rel = unchanged.as_str().unwrap();
+        let data = if index==0 { fs::read(f.dir.join("saved").join(rel)).unwrap() } else { NEW.as_bytes().to_vec() };
+        for root in ["source","saved"] { fs::write(f.dir.join(root).join(rel),&data).unwrap(); }
+        let key = ["FormSha256","ModuleSha256"][index];
+        for prefix in ["saved","candidate"] { f.p["members"][0][format!("{prefix}{key}")] = json!(hash(&data)); }
+        let mut c = f.start(false);
+        let plan = c.call(PLAN,a,false);
+        assert_eq!(plan["plan"]["changedPaths"].as_array().unwrap().len(),1);
+        let result = c.call(FREEZE,freeze_args(&f,&plan),false);
+        assert_eq!(result["change"]["payload"].as_array().unwrap().len(),3);
+        c.finish();
+    }
 }

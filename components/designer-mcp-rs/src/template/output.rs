@@ -140,6 +140,17 @@ impl Destination {
         self.finish_manifest(reply, packages, ready, &manifest)
     }
 
+    // The pinned output parent stays locked for this Destination's lifetime.
+    // Keep the plan outside the batch so the payload contract stays unchanged.
+    pub(super) fn form_plan_path(&self) -> PathBuf {
+        self.root.with_file_name(format!("{}.plan.json", self.change))
+    }
+
+    pub(super) fn create_form_plan(&self, bytes: &[u8]) -> Check<()> {
+        need(!self.review, REVIEW)?;
+        create(&self.form_plan_path(), bytes)
+    }
+
     pub fn manifest_path(&self) -> PathBuf {
         self.root.join("bundle.json")
     }

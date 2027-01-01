@@ -8,7 +8,11 @@ use serde::Deserialize;
 use serde_json::{Value,json};
 use std::{collections::{BTreeMap,BTreeSet},ffi::OsString,fs::File,path::PathBuf,sync::Mutex};
 
-pub const TOOLS: [&str;2] = ["prepare_form_change","prepare_form_batch_change"];
+const PLAN: &str = "plan_change";
+const FREEZE: &str = "prepare_forms_from_plan";
+const PLAN_INVALID: &str = "FORM_PLAN_NOT_READY";
+const PLAN_UNKNOWN: &str = "FORM_PLAN_OUTCOME_UNKNOWN";
+pub const TOOLS: [&str;4] = ["prepare_form_change","prepare_form_batch_change",PLAN,FREEZE];
 pub(super) const VERSIONS: [&str;2] = ["2.11","2.20"];
 const PROFILE: &str = "FORM_PACKAGE_PROFILE";
 const ARGS: &str = "FORM_PACKAGE_ARGUMENTS";
@@ -20,6 +24,8 @@ const LIMIT: u64 = 65536;
 struct Profile {
     schema_version: u32,
     mode: String,
+    #[serde(default)]
+    plan_name: String,
     source_root: PathBuf,
     saved_root: PathBuf,
     validation_base_commit: String,
@@ -78,7 +84,15 @@ impl Member {
     }
 }
 
+#[derive(Default)]
+struct Progress {
+    plan_attempted: bool,
+    plan_ready: bool,
+    bundle_ready: bool,
+}
+
 pub struct Reader {
+    plan_name: String,
     path: PathBuf,
     pin: String,
     source: PathBuf,
@@ -87,7 +101,7 @@ pub struct Reader {
     batch: bool,
     items: Vec<(Member,Target)>,
     out: output::Destination,
-    ready: Mutex<bool>,
+    ready: Mutex<Progress>,
 }
 
 impl Reader {
@@ -99,7 +113,13 @@ impl Reader {
         let pin = args[3].to_str().ok_or(PROFILE)?.to_string();
         need(hex(&pin,64), PROFILE)?;
         let mut p:Profile = serde_json::from_slice(&pinned(&path,&pin,LIMIT)?).map_err(|_|PROFILE)?;
-        let batch = p.mode=="batch";
+        let planned = p.mode=="plan";
+        if planned {
+            need((1..=64).contains(&p.plan_name.len())
+                && p.plan_name.as_bytes()[0].is_ascii_alphabetic()
+                && p.plan_name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_')), PROFILE)?;
+        } else { need(p.plan_name.is_empty(),PROFILE)?; }
+        let batch = planned || p.mode=="batch";
         need(p.schema_version==1 && (1..=MAX).contains(&p.members.len())
             && (batch || (p.mode=="single" && p.members.len()==1))
             && hex(&p.validation_base_commit,40) && p.validation_base_commit!="0".repeat(40), PROFILE)?;
@@ -128,17 +148,18 @@ impl Reader {
         let b = PathBuf::from(b.to_str().ok_or(PROFILE)?.to_uppercase());
         need(!a.starts_with(&b) && !b.starts_with(&a),PROFILE)?;
         let out = output::Destination::for_roots(p.output,&source,&saved,review)?;
-        Ok(Self {path,pin,source,saved,commit:p.validation_base_commit,batch,items,out,ready:Mutex::new(false)})
+        Ok(Self {path,pin,source,saved,commit:p.validation_base_commit,batch,items,out,plan_name:p.plan_name,ready:Mutex::default()})
     }
 
-    pub fn primary(&self) -> &'static str { TOOLS[usize::from(self.batch)] }
+    pub fn primary(&self) -> &'static str { if self.plan_name.is_empty() { TOOLS[usize::from(self.batch)] } else { PLAN } }
 
     pub fn status(&self) -> Value {
-        json!({"offline":true,"members":self.items.len(),"reviewOnly":self.out.review,
+        json!({"offline":true,"formPlan":!self.plan_name.is_empty(),"members":self.items.len(),"reviewOnly":self.out.review,
             "localBundleCreation":!self.out.review,"writeAuthorized":false})
     }
 
     pub fn tool(&self,name:&str) -> Option<Tool> {
+        if !self.plan_name.is_empty() { return self.plan_tool(name); }
         if name!=self.primary() {return None;}
         let text = json!({"type":"string","minLength":1});
         let digest = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
@@ -161,6 +182,83 @@ impl Reader {
         Some(Tool::new(self.primary(),help,schema.as_object()?.clone()).with_annotations(
             ToolAnnotations::new().read_only(self.out.review).destructive(false)
                 .idempotent(self.out.review).open_world(false)))
+    }
+
+    fn plan_tool(&self, name:&str) -> Option<Tool> {
+        let (props,help) = match name {
+            PLAN => (json!({
+                "name":{"type":"string","const":self.plan_name},
+                "changedPaths":{"type":"array","minItems":1,"maxItems":2*MAX,
+                    "uniqueItems":true,"items":{"type":"string","minLength":1}},
+                "gitBase":{"type":"string","const":self.commit}
+            }),"Plan all and only changed layouts and modules of the pinned existing forms. Local snapshots only."),
+            FREEZE => (json!({
+                "planOperationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+                "fingerprint":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "baselineRoot":{"type":"string","minLength":1}
+            }),"Recheck a successful local form plan and prepare its exact batch. No capture, application or 1C access."),
+            _ => return None,
+        };
+        let keys = props.as_object()?.keys().collect::<Vec<_>>();
+        let schema = json!({"type":"object","properties":props,"required":keys,"additionalProperties":false});
+        let help = if self.out.review { "Verify the existing local form plan or package. Never create or repair files." } else { help };
+        let key = if name==PLAN { PLAN } else { FREEZE };
+        Some(Tool::new(key,help,schema.as_object()?.clone()).with_annotations(
+            ToolAnnotations::new().read_only(self.out.review).destructive(false)
+                .idempotent(self.out.review).open_world(false)))
+    }
+
+    fn changed_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for (m,t) in &self.items {
+            if m.saved_module_sha256 != m.candidate_module_sha256 {
+                paths.push(format!("{}/Ext/Form/Module.bsl",t.base));
+            }
+            if m.saved_form_sha256 != m.candidate_form_sha256 {
+                paths.push(format!("{}/Ext/Form.xml",t.base));
+            }
+        }
+        paths.sort_unstable();
+        paths
+    }
+
+    fn plan_arguments(&self, mut args:Value) -> Check<()> {
+        let paths = args.get_mut("changedPaths").and_then(Value::as_array_mut).ok_or(ARGS)?;
+        need((1..=2*MAX).contains(&paths.len()), ARGS)?;
+        paths.sort_unstable_by(|a,b| a.as_str().cmp(&b.as_str()));
+        need(args==json!({"name":self.plan_name,"gitBase":self.commit,"changedPaths":self.changed_paths()}),
+             "FORM_PLAN_SCOPE")
+    }
+
+    fn plan_record(&self, manifest:&Value, batch:&Value) -> Check<Value> {
+        // The profile digest also binds parent and descriptor hashes, baseline
+        // bytes, the destination and the selected local validation revision.
+        let projection = json!({"format":"managed-form-plan-v1","name":self.plan_name,
+            "profileSha256":self.pin,"gitBase":self.commit,"changedPaths":self.changed_paths(),
+            "batchFingerprint":manifest["fingerprint"],"payload":manifest["payload"],
+            "captureObjects":batch["captureObjects"],"changedObjects":batch["changedObjects"],
+            "formCount":self.items.len(),"baselineVerified":false,"gitBaseVerified":false,
+            "configurationWrites":0,"writeAuthorized":false});
+        let fingerprint = sha256(&serde_json::to_vec(&projection).map_err(|_|PROFILE)?);
+        let id = sha256(format!("managed-form-plan-v1\n{fingerprint}").as_bytes());
+        Ok(json!({"operationId":&id[..32],"fingerprint":fingerprint,"state":"Succeeded",
+            "plan":projection,"diagnosticCode":null,"message":null}))
+    }
+
+    fn check_plan(&self, record:&Value, create:bool, state:&mut Progress, held:&mut Vec<File>) -> Check<()> {
+        let bytes = serde_json::to_vec(record).map_err(|_| PROFILE)?;
+        let path = self.out.form_plan_path();
+        let write = create && !self.out.review && !state.plan_ready;
+        if write {
+            need(!state.plan_attempted, PLAN_UNKNOWN)?;
+            need(!path.try_exists().map_err(|_|PLAN_INVALID)?, "FORM_PLAN_ALREADY_EXISTS")?;
+            state.plan_attempted = true;
+            self.out.create_form_plan(&bytes).map_err(|_|PLAN_UNKNOWN)?;
+        }
+        let err = if write { PLAN_UNKNOWN } else { PLAN_INVALID };
+        need(locked(&path,&sha256(&bytes),SIZE,held).map_err(|_|err)? == bytes,err)?;
+        if write { state.plan_ready = true; }
+        Ok(())
     }
 
     fn arguments(&self,name:&str,mut args:Value) -> Check<()> {
@@ -260,19 +358,44 @@ impl Reader {
     }
 
     pub fn call(&self,name:&str,args:Value) -> Check<Value> {
-        self.arguments(name,args)?;
+        let planned = !self.plan_name.is_empty();
+        match (planned,name) {
+            (false,_) => self.arguments(name,args.clone())?,
+            (true,PLAN) => self.plan_arguments(args.clone())?,
+            (true,FREEZE) => {},
+            _ => return Err(ARGS),
+        }
         let mut ready = self.ready.try_lock().map_err(|_|"FORM_PACKAGE_BUSY")?;
         let mut held = Vec::new();
         let files = self.files(&mut held).map_err(|_|DRIFT)?;
         let payload = files.iter().map(|(entry,_)|entry).collect::<Vec<_>>();
         let (manifest,mut reply) = self.manifest(&payload)?;
+        let mut plan = None;
+        if planned {
+            need(!ready.plan_attempted || ready.plan_ready, PLAN_UNKNOWN)?;
+            let record = self.plan_record(&manifest,&reply)?;
+            if name==PLAN {
+                self.check_plan(&record,true,&mut ready,&mut held)?;
+                return Ok(record);
+            }
+            need(args==json!({"planOperationId":record["operationId"],"fingerprint":record["fingerprint"],
+                "baselineRoot":self.saved}), PLAN_INVALID)?;
+            self.check_plan(&record,false,&mut ready,&mut held)?;
+            plan = Some(record);
+        }
         let bytes = files.iter().map(|(entry,data)|(entry,data.as_slice())).collect::<Vec<_>>();
-        self.out.finish_files(&mut reply,&bytes,*ready,&manifest).map_err(|code| match code {
+        self.out.finish_files(&mut reply,&bytes,ready.bundle_ready,&manifest).map_err(|code| match code {
             "TEMPLATE_DESTINATION_UNAVAILABLE" => "FORM_PACKAGE_DESTINATION_UNAVAILABLE",
             "TEMPLATE_BUNDLE_MISMATCH" => "FORM_PACKAGE_MISMATCH",
             _ => "FORM_PACKAGE_OUTCOME_UNKNOWN",
         })?;
-        *ready = true;
+        ready.bundle_ready = true;
+        if let Some(record) = plan {
+            return Ok(json!({"prepared":true,"diagnosticCode":null,"planOperationId":record["operationId"],
+                "fingerprint":record["fingerprint"],"change":reply,"formCount":self.items.len(),
+                "baselineKind":"local-expectation","baselineVerified":false,"requiredUpdateMode":"ordinary",
+                "applyTool":null,"nativeAdmission":null,"writeAuthorized":false,"configurationWrites":0}));
+        }
         Ok(reply)
     }
 }
