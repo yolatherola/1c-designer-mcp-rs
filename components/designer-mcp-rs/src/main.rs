@@ -600,6 +600,7 @@ impl ServerHandler for Server {
                 .chain(template::forms::TOOLS)
                 .chain(template::nested::TOOLS)
                 .chain(template::descriptor::TOOLS)
+                .chain([template::descriptor::FINISH])
                 .chain(template::resources::TOOLS)
                 .chain(placement::TOOLS)
                 .chain(repository::head::TOOLS)
@@ -757,6 +758,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
             (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--apply-descriptor-change" || s == "--review-descriptor-application") {
+            (Some(ReadProfile::Descriptor(Box::new(template::descriptor::Reader::application(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--descriptor-change" || s == "--review-descriptor-change") {
             (Some(ReadProfile::Descriptor(Box::new(template::descriptor::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--apply-nested-form-creation") {

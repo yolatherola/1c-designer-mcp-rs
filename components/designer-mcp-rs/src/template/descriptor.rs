@@ -8,6 +8,9 @@ use serde_json::{Value,json};
 use std::{collections::{BTreeMap,BTreeSet},ffi::OsString,fs::{self,File},path::{Path,PathBuf},sync::Mutex};
 
 mod native;
+mod apply;
+mod job;
+pub(crate) use apply::FINISH;
 type Hashes=BTreeMap<String,String>;
 type Files=BTreeMap<String,Vec<u8>>;
 pub const TOOLS:[&str;3]=["prepare_catalog_default_reset","prepare_document_auxiliary_object_form",
@@ -58,6 +61,7 @@ pub struct Reader {
     out:output::Destination,
     native:Option<native::Grant>,
     busy:Mutex<()>,
+    application:Option<apply::Authority>,
 }
 
 fn exists(path:&Path)->Check<bool>{
@@ -173,12 +177,17 @@ impl Reader {
         need(p.schema_version==1,PROFILE)?;
         p.input.validate()?;
         let out=output::Destination::for_roots(p.output,&p.input.source_root,&p.input.saved_root,review)?;
-        let reader=Self{path,pin,input:p.input,out,native:p.native,busy:Mutex::new(())};
+        let reader=Self{path,pin,input:p.input,out,native:p.native,busy:Mutex::new(()),application:None};
         if let Some(g)=&reader.native {g.validate(&reader)?;}
         Ok(reader)
     }
 
     pub fn primary(&self)->&'static str {
+        if let Some(a)=&self.application{return if a.review {STATUS} else {apply::APPLY};}
+        self.preparation()
+    }
+
+    fn preparation(&self)->&'static str {
         match self.input.kind {
             Kind::CatalogDefaultReset=>TOOLS[0],
             Kind::DocumentAuxiliaryObjectForm=>TOOLS[1],
@@ -187,11 +196,13 @@ impl Reader {
     }
 
     pub fn status(&self)->Value {
+        if let Some(a)=&self.application{return a.status();}
         json!({"offline":self.native.is_none() || self.out.review,"reviewOnly":self.out.review,
             "configurationWrites":0,"captureAuthorized":false,"writeAuthorized":false,"automaticRetry":false})
     }
 
     pub fn tool(&self,name:&str)->Option<Tool>{
+        if let Some(a)=&self.application{return a.tool(name);}
         let read=self.out.review || name==STATUS;
         let (key,help,expected)=if name==STATUS {
             (STATUS,"Check the original candidate without starting or resuming preparation.",
@@ -254,7 +265,7 @@ impl Reader {
             .collect::<Vec<_>>();
         let paths=p.targets.iter().map(|t|xml::path(t)).collect::<Check<Vec<_>>>()?;
         let mut manifest=json!({"schemaVersion":"descriptor-change-v1","changeId":self.out.change,
-            "tool":self.primary(),"xmlVersion":p.version,"profileSha256":self.pin,"selectors":package.selectors,
+            "tool":self.preparation(),"xmlVersion":p.version,"profileSha256":self.pin,"selectors":package.selectors,
             "objects":p.ids,"captureObjects":p.targets,"sourceFiles":paths,"selected":p.selected,"saved":p.saved,
             "payload":payload,"configurationWrites":0,"captureAuthorized":false,"writeAuthorized":false});
         let digest=sha256(&serde_json::to_vec(&manifest).map_err(|_|PROFILE)?);
@@ -280,6 +291,7 @@ impl Reader {
     }
 
     pub fn call(&self,name:&str,args:Value)->Result<Value,Value>{
+        if let Some(a)=&self.application{return a.call(self,name,args);}
         self.execute(name,args).map_err(|code|json!({"code":code,
             "state":if code==UNKNOWN {"NeedsReview"} else {"Failed"},"automaticRetry":false,
             "writeAuthorized":false,"captureAuthorized":false,"configurationWrites":0}))

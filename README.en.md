@@ -78,6 +78,8 @@ A separate `--apply-nested-form-creation` profile runs on two closed training Fi
 
 Run `cargo test --release --locked --test stdio descriptor::` in the component directory. The offline tests cover resetting a catalog default form, assigning a secondary document form and adding three members to a subsystem. The [preparation profile](components/designer-mcp-rs/README.md) creates a local bundle without importing it. A separate training FileDB check used 8.3.18.1208 x86. Only synthetic XML 2.20 was tested for the 8.3.27.1859 x64 target.
 
+The separate [training-pair application profile](components/designer-mcp-rs/README.md) supports a verified pause after loading and a receipt-bound database update. Actual writes were checked on a dedicated 8.3.18.1208 x86 fixture. A clean checkout supports offline validation, refusal and journal tests.
+
 ## Check a report template offline
 
 Use the [self-contained test client](components/designer-mcp-rs/tests/stdio/templates.rs) to try a spreadsheet and a data composition schema. This command creates synthetic XML files, starts the server and checks the resulting plans.

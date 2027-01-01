@@ -1,0 +1,112 @@
+//! Exact resources and capture owners for property-only edits on a training pair.
+use super::*;
+use std::collections::BTreeMap;
+
+pub(crate) use super::catalog::Phase;
+const CAPTURE:&str="DESCRIPTOR_CAPTURE_DRIFT";
+const LAYERS:&str="DESCRIPTOR_DB_DRIFT";
+const MODULE:&str="DESCRIPTOR_MODULE_DRIFT";
+type Hashes=BTreeMap<String,String>;
+
+pub(crate) struct Scope<'a>{
+    pub root:&'a str,
+    pub ids:&'a Hashes,
+    pub neighbor:&'a str,
+    pub neighbor_id:&'a str,
+    pub actors:&'a [String;2],
+    pub captures:&'a Hashes,
+    pub baseline:&'a Hashes,
+    pub modules:&'a Hashes,
+}
+
+fn class(name:&str)->Check<&'static str>{
+    match name.split('.').collect::<Vec<_>>().as_slice() {
+        ["Catalog",_]=>Ok("cf4abea6-37b2-11d4-940f-008048da11f9"),
+        ["Document",_]=>Ok("061d872a-5787-460e-95ac-ed74ea3a3e84"),
+        ["Catalog",_,"Form",_]=>Ok("fdf816d2-1ead-11d5-b975-0050bae0a95d"),
+        ["Document",_,"Form",_]=>Ok("fb880e93-47d7-4127-9357-a20e69c17545"),
+        ["Report",_]=>Ok("631b75a0-29e2-11d6-a3c7-0050bae0a776"),
+        ["Subsystem",_]=>Ok("37f2fa9a-b276-11d4-9435-004095e12fc7"),
+        _=>Err(CAPTURE),
+    }
+}
+
+impl Scope<'_>{
+    pub(crate) fn verify<R:Read+Seek>(&self,db:&mut R,other:&mut R,repo:&mut R,phase:Phase)->Check<Value>{
+        let mut own=Source::new(db)?;
+        let mut second=Source::new(other)?;
+        let mut store=Source::new(repo)?;
+        let (depot,bound)=linked(&mut own)?;
+        let (same,peer)=linked(&mut second)?;
+        need(same==depot && bound!=peer,CAPTURE)?;
+        let root=key(self.root)?;
+        let actors=principal(&mut store,depot,root,bound,&self.actors[0],Some("LabOne"),None,true)?;
+        let peers=principal(&mut store,depot,root,peer,&self.actors[1],Some("LabTwo"),None,true)?;
+        need(actors==(peers.1,peers.0),CAPTURE)?;
+        let (head,stamp)=history::version_records(&mut store,None)?;
+        need(head==1,"DESCRIPTOR_REPOSITORY_HEAD")?;
+        let (rows,index)=object_index(&mut store)?;
+        let mut confirm=|name:&str,id:&str,want:&str|->Check<()>{
+            let target=Target{object_uuid:id.to_owned(),class_uuid:class(name)?.into(),version:1};
+            let object_id=key(id)?;
+            let pos=index.binary_search_by_key(&object_id,|x|x.0).map_err(|_|CAPTURE)?;
+            let row=rows.read(&mut store,index[pos].1*66,66)?;
+            let state=decode(&row,&target,actors)?;
+            need(state==want && self.captures.get(name)==Some(&hash(&row)),CAPTURE)?;
+            stamped(&row,state)
+        };
+        confirm(self.neighbor,self.neighbor_id,"foreign")?;
+        for (name,id) in self.ids {
+            confirm(name,id,if name.contains(".Form."){"free"}else{"owned"})?;
+        }
+        store.verify()?;
+        second.verify()?;
+        let proof=self.layers(&mut own,phase)?;
+        own.verify()?;
+        let changes=if phase==Phase::Before {Value::Null}else{json!(proof)};
+        Ok(json!({"repositoryHeadSha256":stamp,"resources":changes}))
+    }
+
+    fn layers<R:Read+Seek>(&self,s:&mut Source<R>,phase:Phase)->Check<Hashes>{
+        let mut mutations=Hashes::new();
+        for (main,name,index) in [(false,"CONFIG",INDEX),(true,"CONFIGSAVE","BYNAMENO_CONFIGSAVE")] {
+            let t=Config::table(s,name,index)?;
+            need(t.record(s,"DynamicallyUpdated",false)?.is_none(),LAYERS)?;
+            if !main {
+                let marker=format!("\u{feff}{{2,{},}}",self.root);
+                need(t.inflate(s,"root",128)?==marker.as_bytes(),LAYERS)?;
+            }
+            let changed=match phase {Phase::Before=>false,Phase::Loaded=>main,Phase::Applied=>!main};
+            for (name,id) in self.ids {
+                let form=name.contains(".Form.");
+                let body=format!("{id}.0");
+                let with_body=form || self.modules.contains_key(id);
+                let present=!main || (changed && !form);
+                let count=if present {1+usize::from(with_body)}else{0};
+                let prefix=Config::name_prefix(id)?;
+                need(t.names.iter().filter(|(k,_)|k.starts_with(&prefix)).count()==count,LAYERS)?;
+                if !present {continue;}
+                let descriptor=t.inflate(s,id,MAX_SOURCE)?;
+                let digest=hash(&descriptor);
+                if changed && !form {
+                    need(self.baseline.get(id)!=Some(&digest)
+                        && descriptor.windows(id.len()).any(|part|part==id.as_bytes()),LAYERS)?;
+                    mutations.insert(id.clone(),digest);
+                } else {
+                    need(self.baseline.get(id)==Some(&digest),LAYERS)?;
+                }
+                if with_body {
+                    let bytes=t.inflate(s,&body,MAX_SOURCE)?;
+                    let digest=hash(&bytes);
+                    if !form {
+                        // Designer can rewrite the surrounding container without changing BSL.
+                        need(self.modules.get(id)==Some(&hash(&resource::module(&bytes)?)),MODULE)?;
+                    }
+                    if changed && !form {mutations.insert(body,digest);}
+                    else {need(self.baseline.get(&body)==Some(&digest),LAYERS)?;}
+                }
+            }
+        }
+        Ok(mutations)
+    }
+}

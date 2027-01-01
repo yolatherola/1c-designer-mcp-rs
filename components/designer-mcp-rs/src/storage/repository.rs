@@ -4,6 +4,7 @@ use crate::{profile::uuid, repository::Target};
 type Id = [u8; 16];
 pub(crate) mod history;
 pub(crate) mod catalog;
+pub(crate) mod descriptor;
 
 fn key(text: &str) -> Check<Id> {
     need(uuid(text), "REPOSITORY_UUID")?;

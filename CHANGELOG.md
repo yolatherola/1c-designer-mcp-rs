@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Применение свойств объектов / Applying object property changes
+
+- Добавлены применение трёх видов пакетов и завершение обновления по квитанции. Проверены на закрытых учебных парах 8.3.18.1208 x86. В чистом клоне можно проверить отказы и обработку незавершённых операций без 1С.
+- Added three property package applications and a separate receipt-bound update. Live checks used closed 8.3.18.1208 x86 training pairs. Offline tests exercise refusals and interrupted operations without 1C.
+
 ### Свойства объектов и состав подсистемы / Object properties and subsystem membership
 
 - Добавлены три команды подготовки и проверка пакета после потери ответа. В чистом клоне тесты работают с искусственными XML 2.11 и 2.20. Точечное чтение проверено отдельно на учебной FileDB 8.3.18.1208 x86. Загрузка пакета не выполняется.

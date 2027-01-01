@@ -1,5 +1,163 @@
 use super::*;
 
+const APPLY:&str="apply_mixed_package";
+const FINISH:&str="finish_loaded_descriptor_change";
+const OP:&str="operation_status";
+const REQUEST:&str="10000000000000000000000000000001";
+
+struct Application {
+    _fixture:Case,
+    root:PathBuf,
+    grant:Value,
+    args:Value,
+}
+
+impl Application {
+    fn new(index:usize,split:bool)->Self {
+        let mut f=Case::new(index,"2.11");
+        let stage=["catalog","document","materials"][index];
+        let root=f.dir.join("descriptor-application").join(KEY);
+        let base=root.join("mcp");
+        fs::create_dir_all(&base).unwrap();
+        for dir in ["database","repository","peer"] {fs::create_dir(root.join(dir)).unwrap();}
+        fs::write(root.join("apply-owner.json"),"{}").unwrap();
+        let saved=base.join(stage);
+        let source=base.join(format!("{stage}-selected"));
+        let out=base.join(format!("{stage}-out"));
+        for (dir,path) in [("saved",&saved),("selected",&source),("out",&out)] {
+            fs::rename(f.dir.join(dir),path).unwrap();
+        }
+        f.profile["input"]["savedRoot"]=json!(saved);
+        f.profile["input"]["sourceRoot"]=json!(source);
+        f.profile["output"]["directory"]=json!(out);
+        let mut prep=f.start(false);
+        let result=prep.call(f.tool,f.args.clone(),false);
+        prep.finish();
+        let data=fs::read(f.dir.join("profile.json")).unwrap();
+        fs::write(base.join(format!("{stage}-profile.json")),&data).unwrap();
+        let mut captures=json!({"Document.Peer":"a".repeat(64)});
+        let mut baseline=json!({});
+        for (name,id) in f.profile["input"]["ids"].as_object().unwrap(){
+            let id=id.as_str().unwrap();
+            captures[name]=json!("b".repeat(64));
+            baseline[id]=json!("c".repeat(64));
+            if name.contains(".Form.") || f.profile["input"]["targets"][0]==*name {
+                baseline[format!("{id}.0")]=json!("d".repeat(64));
+            }
+        }
+        let grant=json!({"root":root,"ownerSha256":hash(b"{}"),"ownerBirth":"e".repeat(16),
+            "platformExe":root.join("missing.exe"),"operationId":REQUEST,"configuration":"Demo",
+            "rootUuid":"00112233-0000-1111-2222-333344445555","stage":stage,"neighbor":"Document.Peer",
+            "neighborUuid":"11002233-0000-1111-2222-333344445555","actors":["a".repeat(64),"b".repeat(64)],
+            "captures":captures,"baseline":baseline,"profileSha256":hash(&data),"bundleSha256":result["fingerprint"],
+            "files":[[1,2],[1,3],[1,4]],"allowLoad":true,"allowUpdate":true,"loadOnly":split});
+        let args=json!({"requestKey":REQUEST,"fingerprint":result["fingerprint"],"candidateId":KEY,
+            "confirmedDeployPermission":true,"confirmedOrdinaryMaintenanceWindow":true,"confirmedUpdatePermission":!split});
+        Self{_fixture:f,root,grant,args}
+    }
+
+    fn command(&self,review:bool)->Command{
+        let file=self.root.join("grant.json");
+        let bytes=serde_json::to_vec(&self.grant).unwrap();
+        fs::write(&file,&bytes).unwrap();
+        let mut cmd=command();
+        cmd.arg(if review {"--review-descriptor-application"}else{"--apply-descriptor-change"})
+            .arg(file).args(["--sha256",&hash(&bytes)]);
+        cmd
+    }
+
+    fn start(&self,review:bool)->Client{Client::start(&mut self.command(review))}
+}
+
+#[test]
+fn same_bundle_in_both_profiles_refuses_missing_owner_and_detects_tampering(){
+    for index in 0..3 {
+        let a=Application::new(index,index==0);
+        let mut c=a.start(false);
+        // Only a valid package can reach the owner check. This fixture has no owner.
+        assert_eq!(c.call(APPLY,a.args.clone(),true)["code"],"DESCRIPTOR_OWNER");
+        assert_eq!(c.call(STATUS,json!({"requestKey":REQUEST}),false)["state"],"NotStarted");
+        c.finish();
+        let file=a.root.join("mcp").join(format!("{}-out",a.grant["stage"].as_str().unwrap())).join(KEY).join("bundle.json");
+        fs::write(file,b"{}").unwrap();
+        let mut c=a.start(false);
+        assert_eq!(c.call(APPLY,a.args.clone(),true)["code"],"DESCRIPTOR_CANDIDATE_DRIFT");
+        c.finish();
+        assert!(!a.root.join("descriptor-load.intent").exists());
+    }
+}
+
+#[test]
+fn load_and_update_are_distinct_and_review_has_no_commands_for_writing(){
+    for split in [true,false]{
+        let a=Application::new(0,split);
+        for review in [true,false] {
+            let mut c=a.start(review);
+            let listed=c.rpc("tools/list",json!({}));
+            let tools=listed["result"]["tools"].as_array().unwrap();
+            for name in [OP,STATUS,APPLY,FINISH] {
+                let found=tools.iter().find(|t|t["name"]==name);
+                let read=matches!(name,STATUS|OP);
+                assert_eq!(found.is_some(),read || !review && (name==APPLY || split));
+                if let Some(t)=found {
+                    assert_eq!(t["annotations"]["readOnlyHint"],read);
+                    assert_eq!(t["annotations"]["destructiveHint"],!read);
+                }
+            }
+            if !review {
+                for (field,val) in [("force",json!(true)),("confirmedDeployPermission",json!(false)),
+                    ("confirmedUpdatePermission",json!(split)),("confirmedOrdinaryMaintenanceWindow",json!(false)),
+                    ("candidateId",json!(REQUEST)),("fingerprint",json!("f".repeat(64)))] {
+                    let mut args=a.args.clone();
+                    args[field]=val;
+                    assert_eq!(c.call(APPLY,args,true)["code"],"DESCRIPTOR_PERMISSION");
+                }
+                if split {
+                    let args=json!({"requestKey":REQUEST,"loadedReceipt":"f".repeat(64),"confirmedUpdatePermission":true});
+                    assert_eq!(c.call(FINISH,args,true)["code"],"DESCRIPTOR_PERMISSION");
+                }
+            }
+            c.finish();
+            assert!(!a.root.join("descriptor-load.intent").exists());
+        }
+    }
+}
+
+#[test]
+fn interrupted_journal_never_becomes_a_new_operation(){
+    for name in ["descriptor-load.intent","descriptor-load.receipt","descriptor-load"]{
+        let a=Application::new(0,false);
+        let slot=a.root.join(name);
+        if name=="descriptor-load"{fs::create_dir(&slot).unwrap();}else{fs::write(&slot,"partial").unwrap();}
+        for review in [true,false] {
+            let mut c=a.start(review);
+            let row=c.call(OP,json!({"operationId":REQUEST}),true);
+            assert_eq!(row["state"],"Unknown");
+            assert_eq!(row["automaticRetry"],false);
+            if !review {assert_eq!(c.call(APPLY,a.args.clone(),true),row);}
+            c.finish();
+        }
+        if name=="descriptor-load"{assert_eq!(fs::read_dir(slot).unwrap().count(),0);}
+        else {assert_eq!(fs::read_to_string(slot).unwrap(),"partial");}
+    }
+}
+
+#[test]
+fn authority_is_bound_to_the_exact_objects_and_files(){
+    for i in 0..6 {
+        let mut a=Application::new(0,false);
+        match i {
+            0=>a.grant["allowLoad"]=json!(false),
+            1=>a.grant["allowUpdate"]=json!(false),
+            2=>a.grant["captures"]["Report.Extra"]=json!("0".repeat(64)),
+            3=>a.grant["neighborUuid"]=a.grant["rootUuid"].clone(),
+            4=>a.grant["files"][0]=a.grant["files"][1].clone(),
+            _=>a.grant["baseline"]["Extra"]=json!("0".repeat(64)),
+        }
+        assert!(!a.command(false).output().unwrap().status.success());
+    }
+}
+
 const TOOLS:[&str;3]=["prepare_catalog_default_reset","prepare_document_auxiliary_object_form",
     "prepare_materials_section_navigation"];
 const STATUS:&str="mixed_package_status";
