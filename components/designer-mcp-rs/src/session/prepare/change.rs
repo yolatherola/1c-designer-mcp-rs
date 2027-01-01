@@ -463,9 +463,6 @@ impl Job<'_> {
     fn file(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
-    fn load(&self, name: &str) -> Check<Value> {
-        parse(&bounded(&self.file(name), M)?)
-    }
     fn check_inputs(&self) -> Check<()> {
         need(
             bounded(&self.file("select.txt"), 1024)?
@@ -528,23 +525,11 @@ impl Job<'_> {
         self.check_inputs()?;
         Ok(guards)
     }
-    fn intent(&self, f: &Fixture, phase: &str) -> Check<Value> {
-        Ok(
-            json!({"request":self.request,"phase":phase,"args":arguments(&f.seed.dir,&self.root,phase,self.plan.update())?}),
-        )
+    fn native(&self) -> Native<'_> {
+        Native { root: &self.root, request: &self.request, update: self.plan.update() }
     }
     fn launch(&self, r: &Route, phase: &str) -> Check<()> {
         let f = &r.reader.fixture;
-        let argv = arguments(&f.seed.dir, &self.root, phase, self.plan.update())?;
-        let _dir = if matches!(phase, "before" | "after") {
-            fs::create_dir(self.file(phase)).map_err(|_| UNKNOWN)?;
-            Some(directory(&self.file(phase))?)
-        } else {
-            None
-        };
-        for suffix in [".log", ".txt", "-process.json", "-exit.json"] {
-            no_file(&self.file(&format!("{phase}{suffix}")))?;
-        }
         self.check_inputs()?;
         r.check()?;
         need(runtime(&f.root, &f.seed.assets)? == f.image, MODE)?;
@@ -559,6 +544,46 @@ impl Job<'_> {
             // review's file handles remain live in run() across all phases.
             self.scope.review(&f.root)?;
         }
+        self.native().launch(r, phase)
+    }
+    fn command(&self, f: &Fixture, phase: &str) -> Check<Value> {
+        self.native().command(f, phase)
+    }
+}
+
+// Both the single-module and group routes use the same fixed command lines,
+// durable intent, process ownership checks and exit evidence.
+struct Native<'a> {
+    root: &'a Path,
+    request: &'a str,
+    update: bool,
+}
+impl Native<'_> {
+    fn file(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+    fn load(&self, name: &str) -> Check<Value> {
+        parse(&bounded(&self.file(name), M)?)
+    }
+    fn intent(&self, f: &Fixture, phase: &str) -> Check<Value> {
+        Ok(
+            json!({"request":self.request,"phase":phase,"args":arguments(&f.seed.dir,self.root,phase,self.update)?}),
+        )
+    }
+    fn launch(&self, r: &Route, phase: &str) -> Check<()> {
+        let f = &r.reader.fixture;
+        let argv = arguments(&f.seed.dir, self.root, phase, self.update)?;
+        let _dir = if matches!(phase, "before" | "after") {
+            fs::create_dir(self.file(phase)).map_err(|_| UNKNOWN)?;
+            Some(directory(&self.file(phase))?)
+        } else {
+            None
+        };
+        for suffix in [".log", ".txt", "-process.json", "-exit.json"] {
+            no_file(&self.file(&format!("{phase}{suffix}")))?;
+        }
+        r.check()?;
+        need(runtime(&f.root, &f.seed.assets)? == f.image, MODE)?;
         let intent = self.file(&format!("{phase}-intent.json"));
         let pin = persist(&intent, self.intent(f, phase)?)?;
         pinned(&intent, &pin, M)?;
@@ -593,6 +618,8 @@ impl Job<'_> {
         after::gone(&process)?;
         Ok(json!({"phase":phase,"intentSha256":hash(&intent)?,"process":process,"exit":0}))
     }
+}
+impl Job<'_> {
     fn verify_phase(&self, f: &Fixture, phase: &str) -> Check<Value> {
         let mut step = self.command(f, phase)?;
         match phase {
@@ -848,6 +875,9 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
 impl Reader {
     pub(crate) fn deployment(&self) -> bool {
         self.fixture.seed.install.get("moduleDeployment").is_some()
+    }
+    pub(crate) fn deployment_apply(&self) -> bool {
+        deployment::enabled(&self.fixture.seed.install["moduleDeployment"])
     }
     pub(crate) fn change_call(&self, name: &str, a: Value) -> Result<Value, Value> {
         if self.deployment() {

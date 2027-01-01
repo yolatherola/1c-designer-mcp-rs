@@ -1,6 +1,9 @@
 //! Prepare existing CommonModule and Document.ObjectModule bodies together.
 //! The installation selects the exact members. Only the selected Main files
-//! are read through Designer. There is no apply or repository capability.
+//! are read through Designer. Application requires a separate opt-in mode.
+//! Neither mode supports a repository.
+mod apply;
+pub(crate) use apply::{APPLY, application_tool};
 use super::{held, metadata, hash, write_once};
 use super::super::*;
 use crate::template::modules::Reader as Modules;
@@ -12,6 +15,7 @@ pub(crate) const PREPARE: &str = "prepare_existing_module_deployment";
 const STATUS: &str = "mixed_package_status";
 pub(crate) const TOOLS: [&str; 2] = [PREPARE, STATUS];
 const MODE: &str = "rust-module-deployment-v1";
+const WRITE_MODE: &str = "rust-module-deployment-v2";
 const PROFILE: &str = "MIXED_MODULE_PROFILE";
 const ARGS: &str = "MIXED_MODULE_ARGUMENTS";
 const INPUT: &str = "MIXED_MODULE_BUNDLE_DRIFT";
@@ -33,7 +37,7 @@ pub(crate) fn tool(name: &str) -> Option<Tool> {
             schema["required"] = json!(["requestKey","modules"]);
             "Prepare sealed common and document object modules after a fresh scoped Main read on an owned FileDB. No capture, application or automatic retry."
         }
-        STATUS => "Check a recorded preparation by requestKey. No launch, repair or retry.",
+        STATUS => "Check a recorded preparation or application by requestKey. No launch, repair or retry.",
         _ => return None,
     };
     Some(Tool::new(name.to_owned(), description, schema.as_object()?.clone()).with_annotations(
@@ -87,9 +91,20 @@ fn exact_children(dir: &Path, names: &[&str]) -> Check<()> {
     need(allowed.is_empty(), INPUT)
 }
 
+pub(super) fn enabled(value: &Value) -> bool {
+    value["mode"] == WRITE_MODE && value["allowSave"] == true && value["allowUpdate"] == true
+}
+
 fn parse_profile(value: &Value) -> Check<Vec<Member>> {
-    let p: Profile = serde_json::from_value(value.clone()).map_err(|_| PROFILE)?;
-    need(p.mode == MODE && (1..=32).contains(&p.members.len()), PROFILE)?;
+    let mut profile = value.clone();
+    if profile["mode"] == WRITE_MODE {
+        let fields = profile.as_object_mut().ok_or(PROFILE)?;
+        for key in ["allowSave", "allowUpdate"] {
+            need(fields.remove(key).is_some_and(|v| v.is_boolean()), PROFILE)?;
+        }
+    }
+    let p: Profile = serde_json::from_value(profile).map_err(|_| PROFILE)?;
+    need(matches!(p.mode.as_str(), MODE | WRITE_MODE) && (1..=32).contains(&p.members.len()), PROFILE)?;
     let (mut names, mut ids, mut changes) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in &p.members {
         let (kind, name) = m.object_name.split_once('.').ok_or(PROFILE)?;
@@ -235,7 +250,7 @@ impl Plan {
         }
         need(selection.files.len() == members.len()*2, PROFILE)?;
         args["modules"] = json!(references(&members));
-        args["mode"] = json!(MODE);
+        args["mode"] = route.reader.fixture.seed.install["moduleDeployment"]["mode"].clone();
         Ok(Self { members, selection, request:route.request(&args), expected })
     }
 
@@ -333,19 +348,40 @@ impl Plan {
 }
 
 fn run(route: &mut Route, name: &str, a: &Value) -> Check<Value> {
-    let members = parse_profile(&route.reader.fixture.seed.install["moduleDeployment"])?;
-    let key = request_key(name,a,&members)?;
+    let profile = &route.reader.fixture.seed.install["moduleDeployment"];
+    let members = parse_profile(profile)?;
+    let allowed = enabled(profile);
+    let key = if name == APPLY {
+        need(allowed, apply::DENIED)?;
+        apply::key(a, &members)?
+    } else {
+        request_key(name,a,&members)?
+    };
     let rows = metadata::read_index(&mut route.index,&route.base).map_err(|_|UNKNOWN)?;
-    need(rows.len() <= 1,UNKNOWN)?;
+    need(rows.len() <= if allowed {2} else {1}
+        && rows.iter().all(|row| row.result.is_some()),UNKNOWN)?;
     if let Some(row) = rows.first() {
         let terminal = row.result.as_deref().ok_or(UNKNOWN)?;
-        need(row.key == key, if name == STATUS { UNAVAILABLE } else { CONFLICT })?;
-        let plan = Plan::new(route,members,&key)?;
-        let job = route.base.join(&key);
+        let plan = Plan::new(route,members,&row.key)?;
+        let job = route.base.join(&row.key);
         let _dir = directory(&job).map_err(|_|UNKNOWN)?;
         need(hash(&plan.request)? == row.request,UNKNOWN)?;
         let mut stored = pin_json(&job.join("receipt.json"),terminal).map_err(|_|UNKNOWN)?;
         need(plan.receipt(route,&job).map_err(|_|UNKNOWN)? == stored,UNKNOWN)?;
+        if let Some(application) = rows.get(1) {
+            let (args,mut response) = apply::recorded(route,&plan,&stored,application)
+                .map_err(|_|UNKNOWN)?;
+            if key == application.key {
+                need(name == STATUS || (name == APPLY && a == &args),CONFLICT)?;
+                response["replayed"] = json!(true);
+                return Ok(response);
+            }
+            need(name != APPLY,CONFLICT)?;
+        }
+        if name == APPLY {
+            return apply::start(route,&plan,&stored,&job,a);
+        }
+        need(row.key == key, if name == STATUS { UNAVAILABLE } else { CONFLICT })?;
         if name == PREPARE {
             plan.inputs(&route.reader.fixture).map_err(|_|INPUT)?;
         }
@@ -368,13 +404,13 @@ pub(super) fn dispatch(reader: &Reader, name: &str, a: &Value) -> Result<Value,V
         let status = match code {
             "METADATA_ROUTE_BUSY" => "pending",
             UNAVAILABLE => "unavailable",
-            ARGS|PROFILE|CONFLICT|INPUT|"SESSION_DATABASE_ACCESS" => "refused",
+            ARGS|PROFILE|CONFLICT|INPUT|apply::DENIED|apply::DB|"SESSION_DATABASE_ACCESS" => "refused",
             _ => "needs-review",
         };
         json!({"status":status,"code":code,"requestKey":a["requestKey"],"automaticRetry":false,
             "writeAuthorized":false,"databaseApplied":false})
     })?;
-    if name == PREPARE && reply["status"] == "refused" { Err(reply) } else { Ok(reply) }
+    if matches!(name, PREPARE | APPLY) && reply["status"] == "refused" { Err(reply) } else { Ok(reply) }
 }
 
 #[cfg(test)]

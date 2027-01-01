@@ -8,7 +8,7 @@ fn member(kind: &str, i: u32) -> Value {
         "candidateSha256":"c".repeat(64)})
 }
 
-fn sample() -> Value {
+pub(super) fn sample() -> Value {
     json!({"mode":MODE,"members":[member("Document",2),member("CommonModule",1)]})
 }
 
@@ -175,4 +175,56 @@ fn two_independent_packages_are_rechecked_before_combining() {
     fs::write(file,b"// changed\r\n").unwrap();
     assert!(doc.verify(&root,&baseline,&mut Vec::new()).is_err());
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn application_requires_an_explicit_profile_and_two_independent_permissions() {
+    let v = sample();
+    assert!(!enabled(&v));
+    for save in [false,true] {
+        for update in [false,true] {
+            let upgraded = json!({"mode":WRITE_MODE,"members":v["members"],
+                "allowSave":save,"allowUpdate":update});
+            assert!(validate(&upgraded).is_ok());
+            assert_eq!(enabled(&upgraded),save && update);
+            for k in ["allowSave","allowUpdate"] {
+                let mut missing = upgraded.clone();
+                missing.as_object_mut().unwrap().remove(k);
+                assert!(validate(&missing).is_err());
+                missing[k] = json!(1);
+                assert!(validate(&missing).is_err());
+            }
+            let mut older = upgraded.clone();
+            older["mode"] = json!(MODE);
+            assert!(validate(&older).is_err());
+            assert!(!enabled(&older));
+        }
+    }
+}
+
+#[test]
+fn group_application_excludes_other_routes_and_reused_keys() {
+    let members = parse_profile(&sample()).unwrap();
+    let a = json!({"candidateId":"d".repeat(32),"requestKey":"e".repeat(32),
+        "fingerprint":"f".repeat(64),"confirmedDeployPermission":true,
+        "confirmedOrdinaryMaintenanceWindow":true});
+    assert_eq!(apply::key(&a,&members).unwrap(),"e".repeat(32));
+    for v in [a["candidateId"].clone(), json!(members[1].change_id),json!("0".repeat(32)),json!("..")] {
+        let mut bad = a.clone();
+        bad["requestKey"] = v;
+        assert!(apply::key(&bad,&members).is_err());
+    }
+    for k in ["confirmedDeployPermission","confirmedOrdinaryMaintenanceWindow"] {
+        let mut bad = a.clone();
+        bad[k] = json!(false);
+        assert_eq!(apply::key(&bad,&members),Err(apply::DENIED));
+        bad.as_object_mut().unwrap().remove(k);
+        assert!(apply::key(&bad,&members).is_err());
+    }
+    for k in ["force","dynamicModuleUpdate","confirmedRepositoryCommitPermission",
+        "approvedPendingReview","confirmedRootRegistration","sourceRoot","modules"] {
+        let mut bad = a.clone();
+        bad[k] = json!(true);
+        assert!(apply::key(&bad,&members).is_err());
+    }
 }

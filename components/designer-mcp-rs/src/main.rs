@@ -301,7 +301,8 @@ impl Server {
             }
             if self.change().is_some_and(|p| p.deployment()) {
                 status["moduleDeployment"] = json!({"configured":true,"artificialFileDB":true,
-                    "preparationOnly":true,"automaticRetry":false,"durableStatusTool":"mixed_package_status",
+                    "preparationOnly":!self.change().is_some_and(|p| p.deployment_apply()),
+                    "automaticRetry":false,"durableStatusTool":"mixed_package_status",
                     "writeAuthorized":false,"repository":false});
             } else if self.change().is_some() {
                 status["prepared_source_change"] = json!({"configured":true,"artificialFileDB":true,
@@ -432,6 +433,9 @@ impl ServerHandler for Server {
             }
         }
         if self.change().is_some_and(|p| p.deployment()) && name != STATUS {
+            if name == change::deployment::APPLY && self.change().is_some_and(|p| p.deployment_apply()) {
+                return Some(change::deployment::application_tool());
+            }
             return change::deployment::tool(name);
         }
         if self.change().is_some() && name != STATUS {
@@ -496,6 +500,7 @@ impl ServerHandler for Server {
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)
                 .chain(change::deployment::TOOLS)
+                .chain([change::deployment::APPLY])
                 .chain([
                     actions::LOCK,
                     actions::RELEASE,

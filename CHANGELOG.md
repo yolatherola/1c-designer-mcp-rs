@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Применение группы модулей / Apply a module group
+
+В профиле `rust-module-deployment-v2` команда `apply_mixed_package` сохраняет выбранные тела BSL и отдельно обновляет БД на собственном учебном стенде. Нужны оба разрешения. Проверены два модуля на 8.3.18 x86. Профиль v1 остаётся доступным только для подготовки. Для проверки результата используйте `mixed_package_status` с ключом применения.
+
+The `rust-module-deployment-v2` profile adds `apply_mixed_package` for one selected save and a separately verified ordinary database update. Both permissions are required. The test covered a common module and a document object module on an isolated 8.3.18 x86 FileDB. The v1 profile remains preparation-only. Use the application key with `mixed_package_status` to check the outcome.
+
 ### Совместная подготовка модулей / Existing module groups
 
 Команда `prepare_existing_module_deployment` на отдельной учебной FileDB проверяет выбранные общие модули и модули объектов документов по сохранённой конфигурации. Команда `mixed_package_status` читает результат без запуска 1С. Тесты формата пакетов доступны из чистого клона. Проверен стенд 8.3.18 x86. Применение коллекции и приёмка 8.3.27 x64 ещё предстоят.
