@@ -1,4 +1,4 @@
-//! Prepare selected existing module bodies together. Only the two explicit
+//! Prepare selected existing module bodies together. Only explicit
 //! application modes can write. The v3 preflight always remains read-only.
 //! The installation selects the exact members. Only the selected Main files
 //! are read through Designer. Application requires a separate opt-in mode.
@@ -6,6 +6,7 @@
 mod apply;
 mod applied;
 mod preflight;
+mod form_batch;
 pub(crate) mod recovery;
 pub(crate) use applied::Applied;
 pub(crate) use apply::{APPLY, application_tool};
@@ -68,6 +69,8 @@ struct Member {
     bundle_sha256: String,
     profile_sha256: String,
     candidate_sha256: String,
+    #[serde(skip)]
+    form: Option<form_batch::Form>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,11 +101,12 @@ fn exact_children(dir: &Path, names: &[&str]) -> Check<()> {
 }
 
 pub(super) fn enabled(value: &Value) -> bool {
-    (value["mode"] == WRITE_MODE || value["mode"] == EXTENDED_WRITE)
+    (value["mode"] == WRITE_MODE || value["mode"] == EXTENDED_WRITE || value["mode"] == form_batch::MODE)
         && value["allowSave"] == true && value["allowUpdate"] == true
 }
 
 fn parse_profile(value: &Value) -> Check<Vec<Member>> {
+    if value["mode"] == form_batch::MODE { return form_batch::parse(value); }
     let mut profile = value.clone();
     if profile["mode"] == WRITE_MODE || profile["mode"] == EXTENDED_WRITE {
         let fields = profile.as_object_mut().ok_or(PROFILE)?;
@@ -138,6 +142,7 @@ fn references(members: &[Member]) -> Vec<Reference> {
         change_id:m.change_id.clone(), fingerprint:m.fingerprint.clone(),
     }).collect();
     refs.sort();
+    refs.dedup();
     refs
 }
 
@@ -146,7 +151,7 @@ fn request_key(name: &str, a: &Value, members: &[Member]) -> Check<String> {
         STATUS if a.as_object().is_some_and(|o| o.len() == 1) =>
             a["requestKey"].as_str().ok_or(ARGS)?.to_owned(),
         PREPARE => {
-            need(a["modules"].as_array().is_some_and(|v| v.len() == members.len()), ARGS)?;
+            need(a["modules"].as_array().is_some_and(|v| v.len() == references(members).len()), ARGS)?;
             let mut request: Request = serde_json::from_value(a.clone()).map_err(|_| ARGS)?;
             request.modules.sort();
             need(request.modules == references(members), ARGS)?;
@@ -154,7 +159,7 @@ fn request_key(name: &str, a: &Value, members: &[Member]) -> Check<String> {
         }
         _ => return Err(ARGS),
     };
-    need(valid_key(&key) && members.iter().all(|m| m.change_id != key), ARGS)?;
+    need(valid_key(&key) && members.iter().all(|m| m.change_id != key && m.form.as_ref().is_none_or(|f| f.operation!=key)), ARGS)?;
     Ok(key)
 }
 
@@ -235,6 +240,7 @@ struct Plan {
     selection: Selection,
     request: Value,
     expected: Pins,
+    verified_resources: Pins,
 }
 
 struct Inputs {
@@ -258,7 +264,7 @@ impl Plan {
             .map_err(|_|PROFILE)?;
         let seed = &route.reader.fixture.seed;
         let mode = &seed.install["moduleDeployment"]["mode"];
-        let extended = if mode == preflight::MODE || mode == EXTENDED_WRITE {
+        let extended = if mode == preflight::MODE || mode == EXTENDED_WRITE || mode == form_batch::MODE {
             Some(preflight::scopes(&members,&selection.files,&route.files,&seed.files)?)
         } else {None};
         let mut expected = Pins::new();
@@ -270,18 +276,25 @@ impl Plan {
                 need(selection.files.contains_key(&paths.xml), PROFILE)?;
                 paths.body
             };
-            need(selection.files.get(&body).is_some_and(|h| h != &m.candidate_sha256)
-                && expected.insert(body,m.candidate_sha256.clone()).is_none(), PROFILE)?;
+            if let Some(form) = &m.form {
+                form.changes(m,&body,&selection.files,&mut expected)?;
+            } else {
+                need(selection.files.get(&body).is_some_and(|h| h != &m.candidate_sha256)
+                    && expected.insert(body,m.candidate_sha256.clone()).is_none(), PROFILE)?;
+            }
         }
         if extended.is_none() {need(selection.files.len() == members.len()*2, PROFILE)?;}
         args["modules"] = json!(references(&members));
         args["mode"] = route.reader.fixture.seed.install["moduleDeployment"]["mode"].clone();
-        Ok(Self { members, selection, extended, request:route.request(&args), expected })
+        Ok(Self { members, selection, extended, request:route.request(&args), expected, verified_resources:Pins::new() })
     }
 
     fn inputs(&self, fixture: &Fixture) -> Check<Inputs> {
         let root = fixture.root.join("module-packages");
         let mut guards = vec![directory(&fixture.root)?,directory(&root)?];
+        if self.members[0].form.is_some() {
+            return form_batch::inputs(self,&root,guards);
+        }
         let mut bodies = BTreeMap::new();
         for (i,member) in self.members.iter().enumerate() {
             let (path,body) = if let Some(s) = &self.extended {
@@ -348,6 +361,10 @@ impl Plan {
                 .collect::<Pins>());
             result["preparationOnly"] = json!(!route.reader.deployment_apply());
         }
+        if let Some(form) = &self.members[0].form {
+            result["formPlan"] = json!({"operationId":form.operation,"fingerprint":form.fingerprint,
+                "bundleSha256":self.members[0].bundle_sha256});
+        }
         result["fingerprint"] = json!(hash(&result)?);
         Ok(result)
     }
@@ -365,7 +382,9 @@ impl Plan {
             let payload = job.join("payload");
             fs::create_dir(&payload).map_err(|_|UNKNOWN)?;
             locks.push(directory(&payload)?);
-            for (name,data) in &inputs.bodies {
+            for (name,pin) in &self.expected {
+                let data = inputs.bodies.get(name).ok_or(INPUT)?;
+                need(sha256(data)==*pin,INPUT)?;
                 let file = payload.join(name);
                 fs::create_dir_all(file.parent().ok_or(UNKNOWN)?).map_err(|_|UNKNOWN)?;
                 for dir in file.ancestors().skip(1).take_while(|d| *d != payload) {

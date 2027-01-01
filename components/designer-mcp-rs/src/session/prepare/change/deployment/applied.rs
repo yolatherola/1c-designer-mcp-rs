@@ -89,6 +89,9 @@ pub(super) fn with_sources(route:&mut Route, request:Option<&str>, main:bool,
                 need(v["main"] == domain,CHANGED)?;
                 if let Some((_,body)) = current {
                     need(raw == body.as_slice(),CHANGED)?;
+                    if let Some(pin)=plan.verified_resources.get(id) {
+                        need(v["formResourceSha256"]==*pin,CHANGED)?;
+                    }
                 }
                 if domain == main {
                     if let Some((_,prior)) = observed.iter().find(|(uid,_)| *uid==id) {
@@ -123,7 +126,7 @@ impl Applied {
         let rows = metadata::read_index(&mut route.index,&route.base).map_err(|_|UNCERTAIN)?;
         success(&rows,&self.key,&self.pin)?;
         let members = parse_profile(&self.reader.fixture.seed.install["moduleDeployment"])?;
-        let plan = Plan::new(route,members,&rows[0].key)?;
+        let mut plan = Plan::new(route,members,&rows[0].key)?;
         let root = route.base.join(&rows[0].key);
         let _dir = directory(&root)?;
         need(hash(&plan.request)? == rows[0].request,UNCERTAIN)?;
@@ -135,6 +138,10 @@ impl Applied {
         let (_,result) = apply::recorded(route,&plan,&preparation,&rows[1])
             .map_err(|_|UNCERTAIN)?;
         terminal(&result)?;
+        if plan.members[0].form.is_some() {
+            plan.verified_resources=serde_json::from_value(result["update"]["formResources"].clone())
+                .map_err(|_|UNCERTAIN)?;
+        }
         Ok(plan)
     }
 

@@ -70,7 +70,7 @@ enum Kind { Bsl, Managed, Resource }
 pub(super) struct Scope {
     kind: Kind,
     pub(super) body: String,
-    main: Pins,
+    pub(super) main: Pins,
     pub(super) references: Pins,
 }
 
@@ -122,14 +122,19 @@ pub(super) fn scopes(members:&[Member], selected:&Pins, baseline:&Pins, seed:&Pi
             need(union.insert(path.clone(),hash.clone()).is_none(),PROFILE)?;
             main.insert(path,hash.clone());
         }
-        need(main.get(&body).is_some_and(|h|h!=&m.candidate_sha256),PROFILE)?;
+        if let Some(form) = &m.form {
+            need(kind==Kind::Managed,PROFILE)?;
+            form.changes(m,&body,&main,&mut Pins::new())?;
+        } else {
+            need(main.get(&body).is_some_and(|h|h!=&m.candidate_sha256),PROFILE)?;
+        }
         scopes.push(Scope{kind,body,main,references});
     }
     need(!scopes.is_empty() && &union==selected,PROFILE)?;
     Ok(scopes)
 }
 
-fn lock_tree(dir:&Path, files:&Pins, guards:&mut Vec<File>) -> Check<()> {
+pub(super) fn lock_tree(dir:&Path, files:&Pins, guards:&mut Vec<File>) -> Check<()> {
     for name in files.keys() {
         let path = dir.join(name);
         for ancestor in path.ancestors().skip(1).take_while(|p|p.starts_with(dir)) {

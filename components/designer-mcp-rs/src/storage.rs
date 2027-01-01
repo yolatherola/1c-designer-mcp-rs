@@ -656,7 +656,12 @@ pub(crate) fn selected_source<R: Read + Seek>(
     if let Some(main) = saved_main {
         need(target.is_some(), "SAVED_GRANT")?;
         let body = String::from_utf8(raw).map_err(|_| "UTF8")?;
-        return Ok(json!({"text":body,"range":proof["rangeSha256"],"main":main}));
+        let mut result = json!({"text":body,"range":proof["rangeSha256"],"main":main});
+        if format == "ManagedForm/v4" {
+            // Internal identity of the complete form, independent of the BSL slice.
+            result["formResourceSha256"] = json!(hash(&data));
+        }
+        return Ok(result);
     }
     let fixed = json!({"table":"CONFIG","index":INDEX,"configSaveRead":false,
         "descriptorKey":id,"textKey":key,"storageLayout":"8.3.8.0","modulePayloadsRead":2,

@@ -166,7 +166,7 @@ fn extended_preflight_separates_owners_sources_and_bodies() {
     assert!(preflight::scopes(&members,&selected,&baseline,&config).is_err());
 }
 
-fn checked_package(managed:bool) {
+fn checked_package(managed:bool,planned:bool) {
     use crate::template::{forms, resources};
     let root=std::env::temp_dir().join(format!(
         "preflight-{:032x}", windows::core::GUID::new().unwrap().to_u128()
@@ -222,11 +222,54 @@ fn checked_package(managed:bool) {
         p["configurationUuid"]=json!(cfg);
         p["configurationSha256"]=json!(config["Configuration.xml"]);
     }
+    if planned {p["mode"]=json!("plan");p["planName"]=json!("Review");}
     p["members"]=json!([row]);
     let path=dir.join("profile.json");
     let data=serde_json::to_vec(&p).unwrap();
     fs::write(&path,&data).unwrap();
     m.profile_sha256=sha256(&data);
+    if planned {
+        let open=||forms::Reader::open(&["--managed-forms".into(),path.clone().into_os_string(),
+            "--sha256".into(),m.profile_sha256.clone().into()]).unwrap();
+        let change=open().call("plan_change",json!({"gitBase":p["validationBaseCommit"],
+            "name":"Review","changedPaths":[body]})).unwrap();
+        let frozen=open().call("prepare_forms_from_plan",json!({"baselineRoot":saved,
+            "planOperationId":change["operationId"],"fingerprint":change["fingerprint"]})).unwrap();
+        let grant=json!({"mode":form_batch::MODE,"allowSave":true,"allowUpdate":true,
+            "changeId":m.change_id,"planOperationId":change["operationId"],
+            "planFingerprint":change["fingerprint"],"fingerprint":frozen["change"]["fingerprint"],
+            "profileSha256":m.profile_sha256,"bundleSha256":frozen["change"]["bundleSha256"],
+            "members":[{"objectName":m.object_name,"uuid":m.uuid,
+                "candidateSha256":m.candidate_sha256,"layoutSha256":selected[&view]}]});
+        let selection=metadata::select_modules(&json!({"request_key":"e".repeat(32),
+            "source_domain":"MainConfiguration","targets":[{"objectName":m.object_name,"uuid":m.uuid}]}),
+            &json!([{"kind":kind,"name":"Demo2","model":"Managed","uuid":m.uuid}]),&selected).unwrap();
+        let parsed=parse_profile(&grant).unwrap();
+        let scopes=preflight::scopes(&parsed,&selected,&selected,&config).unwrap();
+        let mut plan=Plan{extended:Some(scopes),members:parsed,selection,request:json!({}),
+            expected:Pins::from([(body.clone(),sha256(new))]),verified_resources:Pins::new()};
+        let verify=|plan:&Plan| form_batch::inputs(plan,&root,vec![]);
+        let locked=verify(&plan).unwrap();
+        assert_eq!(locked.bodies[&body],new);
+        assert!(fs::write(&candidate,old).is_err());
+        drop(locked);
+        for file in [saved.join("Configuration.xml"),source.join(&view),candidate,
+                out.join(format!("{}.plan.json",m.change_id)),out.join(&m.change_id).join("source").join(&descriptor)] {
+            let bytes=fs::read(&file).unwrap();
+            fs::write(&file,b"drift").unwrap();
+            assert!(verify(&plan).is_err());
+            fs::write(file,bytes).unwrap();
+        }
+        let extra=out.join("extra.xml");
+        fs::write(&extra,b"x").unwrap();
+        assert!(verify(&plan).is_err());
+        fs::remove_file(extra).unwrap();
+        assert!(verify(&plan).is_ok());
+        plan.members[0].form.as_mut().unwrap().fingerprint="d".repeat(64);
+        assert!(verify(&plan).is_err());
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
     let reply=if managed {
         forms::Reader::open(&["--managed-forms".into(),path.into_os_string(),
             "--sha256".into(),m.profile_sha256.clone().into()]).unwrap()
@@ -263,10 +306,10 @@ fn checked_package(managed:bool) {
 }
 
 #[test]
-fn extended_preflight_rechecks_a_sealed_web_service() {checked_package(false);}
+fn extended_preflight_rechecks_a_sealed_web_service() {checked_package(false,false);}
 
 #[test]
-fn extended_preflight_rechecks_a_sealed_managed_form() {checked_package(true);}
+fn extended_preflight_rechecks_a_sealed_managed_form() {checked_package(true,false);}
 
 #[test]
 fn two_independent_packages_are_rechecked_before_combining() {
@@ -476,4 +519,76 @@ fn group_application_excludes_other_routes_and_reused_keys() {
         bad[k] = json!(true);
         assert!(apply::key(&bad,&members).is_err());
     }
+}
+
+#[test]
+fn reviewed_form_rechecks_plan_payload_and_unchanged_files() {checked_package(true,true);}
+
+#[test]
+fn reviewed_forms_require_one_grant_and_exact_managed_pairs() {
+    let a="a".repeat(64);
+    let b="b".repeat(64);
+    let grant=json!({"mode":form_batch::MODE,"allowSave":true,"allowUpdate":true,
+        "changeId":"1".repeat(32),"planOperationId":"2".repeat(32),"planFingerprint":b,
+        "fingerprint":a,"profileSha256":b,"bundleSha256":a,
+        "members":[{"objectName":"Document.D.Form.F","uuid":member("Document",2)["uuid"],
+            "candidateSha256":b,"layoutSha256":a},
+            {"objectName":"CommonForm.F","uuid":member("CommonForm",3)["uuid"],
+            "candidateSha256":a,"layoutSha256":b}]});
+    let members=parse_profile(&grant).unwrap();
+    let refs=references(&members);
+    assert_eq!(refs.len(),1);
+    let mut args=json!({"modules":refs,"requestKey":"3".repeat(32)});
+    assert!(request_key(PREPARE,&args,&members).is_ok());
+    args["requestKey"]=grant["planOperationId"].clone();
+    assert!(request_key(PREPARE,&args,&members).is_err());
+    for k in ["allowSave","allowUpdate","force"] {
+        let mut changed=grant.clone();
+        changed[k]=json!(false);
+        assert!(parse_profile(&changed).is_err());
+    }
+    for k in ["uuid","objectName"] {
+        let mut changed=grant.clone();
+        changed["members"][0][k]=grant["members"][1][k].clone();
+        assert!(parse_profile(&changed).is_err());
+    }
+    for name in ["Document.D","WebService.X","Catalog.X.Form.F"] {
+        let mut changed=grant.clone();
+        changed["members"][0]["objectName"]=json!(name);
+        assert!(parse_profile(&changed).is_err());
+    }
+    let config=Pins::from([("Configuration.xml".into(),a.clone())]);
+    let common="CommonForms/F";
+    let doc="Documents/D/Forms/F";
+    let mut selected=Pins::new();
+    for stem in [common,doc] {
+        for suffix in [".xml","/Ext/Form.xml","/Ext/Form/Module.bsl"] {
+            selected.insert(format!("{stem}{suffix}"),a.clone());
+        }
+    }
+    let mut baseline=selected.clone();
+    baseline.insert("Documents/D.xml".into(),a.clone());
+    let scopes=preflight::scopes(&members,&selected,&baseline,&config).unwrap();
+    let mut changes=Pins::new();
+    for (m,scope) in members.iter().zip(&scopes) {
+        m.form.as_ref().unwrap().changes(m,&scope.body,&selected,&mut changes).unwrap();
+    }
+    assert_eq!(changes.len(),2);
+    let payload=form_batch::import(&scopes,&changes).unwrap();
+    assert_eq!(payload.files.len(),5);
+    assert_eq!(payload.selectors,BTreeSet::from([format!("{common}.xml"),format!("{doc}/Ext/Form.xml")]));
+    assert_eq!(payload.files[&scopes[0].body],a);
+    assert_eq!(payload.files[&scopes[1].body],b);
+    for extra in ["CommonForms/F.xml","Documents/D.xml","Configuration.xml","Other.xml"] {
+        let mut bad=changes.clone();
+        bad.insert(extra.into(),b.clone());
+        assert!(form_batch::import(&scopes,&bad).is_err());
+    }
+    changes.insert(format!("{doc}/Ext/Form.xml"),b.clone());
+    assert_eq!(form_batch::import(&scopes,&changes).unwrap().files.len(),5);
+    changes.remove(&format!("{common}/Ext/Form.xml"));
+    assert!(form_batch::import(&scopes,&changes).is_err());
+    let mut flat=grant.clone();
+    flat["members"][0]["candidateSha256"]=json!(a);
+    assert!(preflight::scopes(&parse_profile(&flat).unwrap(),&selected,&baseline,&config).is_err());
 }

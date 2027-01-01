@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Применение плана форм / Applying a form plan
+
+- Отдельный профиль `rust-managed-form-deployment-v1` применяет один план существующих управляемых форм на искусственной FileDB 8.3.18.1208 x86. На стенде проверены правка разметки документа и правка модуля формы отчёта в одном пакете. Локальные тесты проверяют состав, привязку плана и отказ при подмене файлов.
+- A dedicated training profile can save and update a reviewed managed form batch. The isolated test covered a layout-only edit and a module-only edit together. Offline tests verify scope and reject drift. Platform acceptance requires a separate FileDB.
+
 ### План изменений управляемых форм / Managed form planning
 
 В локальном профиле можно запланировать точный список файлов и в другом процессе подготовить пакет из 1–32 существующих форм. Проверки подмены плана, незаявленных изменений и состава пакета доступны из чистого клона.

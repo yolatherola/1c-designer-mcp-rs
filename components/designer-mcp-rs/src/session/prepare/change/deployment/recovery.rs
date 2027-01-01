@@ -46,7 +46,8 @@ impl Query {
         };
         need(first.result.is_some() && valid_key(&first.key) && first.key != last.key,UNKNOWN)?;
         need(last.key == self.operation_id && first.key != self.request_key
-            && members.iter().all(|m| m.change_id != self.request_key),ARGS)?;
+            && members.iter().all(|m| m.change_id != self.request_key
+                && m.form.as_ref().is_none_or(|f|f.operation!=self.request_key)),ARGS)?;
         Ok(last.result.is_none())
     }
 }
@@ -58,7 +59,7 @@ fn history(route:&mut Route,q:&Query,pin:&str,pending:bool) -> Check<Plan> {
     need(q.scope(&rows,&members)? == pending,UNKNOWN)?;
     let (first,last) = (&rows[0],&rows[1]);
     need(pending || last.result.as_deref()==Some(pin),UNKNOWN)?;
-    let plan = Plan::new(route,members,&first.key)?;
+    let mut plan = Plan::new(route,members,&first.key)?;
     let folder = route.base.join(&first.key);
     let _hold = directory(&folder)?;
     need(hash(&plan.request)?==first.request,UNKNOWN)?;
@@ -67,6 +68,10 @@ fn history(route:&mut Route,q:&Query,pin:&str,pending:bool) -> Check<Plan> {
     let (_,result) = apply::verify_receipt(route,&plan,&prepared,last,pin)?;
     applied::terminal(&result)?;
     need(hash(&result)?==pin,UNKNOWN)?;
+    if plan.members[0].form.is_some() {
+        plan.verified_resources=serde_json::from_value(result["update"]["formResources"].clone())
+            .map_err(|_|UNKNOWN)?;
+    }
     Ok(plan)
 }
 

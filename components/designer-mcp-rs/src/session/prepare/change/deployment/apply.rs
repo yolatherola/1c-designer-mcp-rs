@@ -38,7 +38,8 @@ pub(super) fn key(a: &Value, members: &[Member]) -> Check<String> {
     need(req.confirmed_deploy_permission && req.confirmed_ordinary_maintenance_window,DENIED)?;
     need(valid_key(&req.request_key) && valid_key(&req.candidate_id)
         && req.request_key != req.candidate_id && hex(&req.fingerprint,64)
-        && members.iter().all(|m| m.change_id != req.request_key),ARGS)?;
+        && members.iter().all(|m| m.change_id != req.request_key
+            && m.form.as_ref().is_none_or(|f| f.operation!=req.request_key)),ARGS)?;
     Ok(req.request_key)
 }
 
@@ -109,14 +110,17 @@ struct Batch<'a> {
     select: Vec<u8>,
     load: Vec<u8>,
     import: Pins,
+    initial: Option<Value>,
 }
 
 impl<'a> Batch<'a> {
     fn new(plan: &'a Plan, root: PathBuf, request: String) -> Check<Self> {
         let mut proposed = plan.selection.files.clone();
         proposed.extend(plan.expected.clone());
-        let import = preflight::import(&plan.expected,&plan.selection.files)?;
-        Ok(Self { plan, root, request, proposed,
+        let import = if plan.members[0].form.is_some() {
+            form_batch::import(plan.extended.as_ref().ok_or(PROFILE)?,&plan.expected)?
+        } else { preflight::import(&plan.expected,&plan.selection.files)? };
+        Ok(Self { plan, root, request, proposed, initial:None,
             select:list(plan.members.iter().map(|m|m.object_name.as_str())),
             load:list(import.selectors.iter().map(String::as_str)), import:import.files })
     }
@@ -130,6 +134,7 @@ impl<'a> Batch<'a> {
         let file = database(&dir.join("database/1Cv8.1CD"),route.db,true)?;
         crate::profile::with_held(file, |f| {
             let mut observed = Pins::new();
+            let mut resources = Pins::new();
             for (index,member) in self.plan.members.iter().enumerate() {
                 let target = route.reader.fixture.seed.module_target(&member.uuid)?;
                 let top = target.kind.split('.').next().ok_or(PROFILE)?;
@@ -144,12 +149,17 @@ impl<'a> Batch<'a> {
                     let module = Module { kind:target.kind,model:target.model,full:target.full,expected:&expected };
                     let result = selected_source(f,&member.uuid,PLATFORM,Some(module),Some(main))
                         .map_err(|_|DB)?;
+                    if member.form.is_some() {
+                        let pin=result["formResourceSha256"].as_str().ok_or(DB)?;
+                        need(hex(pin,64) && resources.insert(member.uuid.clone(),pin.to_owned())
+                            .is_none_or(|other| other==pin),DB)?;
+                    }
                     need(result["main"] == main && result["text"].as_str().ok_or(DB)?.as_bytes() == stored
                         && database_id(f)? == route.db,DB)?;
                 }
                 observed.insert(body,sha256(&raw));
             }
-            Ok(json!(observed))
+            Ok(json!({"modules":observed,"resources":resources}))
         })
     }
 
@@ -176,7 +186,8 @@ impl<'a> Batch<'a> {
             holds.push(held(&job.file("load.txt"))?);
             for (file,pin) in &self.import {
                 let support;
-                let body = if let Some(data) = inputs.bodies.get(file) {
+                let body = if self.plan.expected.contains_key(file) {
+                    let data = inputs.bodies.get(file).ok_or(INPUT)?;
                     need(self.plan.expected.get(file)==Some(pin) && sha256(data)==*pin,INPUT)?;
                     data
                 } else {
@@ -263,7 +274,10 @@ impl<'a> Batch<'a> {
                         need(previous["saved"] == true,UNKNOWN)?;
                         pin_json(&self.root.join("saved.json"),&hash(&previous)?)?;
                     }
-                    self.config(route,false,!update && self.plan.extended.is_some())?;
+                    let current=self.config(route,false,!update && self.plan.extended.is_some())?;
+                    if self.plan.members[0].form.is_some() {
+                        need(self.initial.as_ref()==Some(&current["resources"]),UNKNOWN)?;
+                    }
                     for (n,read) in ["before","pending"].iter().enumerate() {
                         let (step,error) = self.inspect(f,&job,read)?;
                         need(error.is_none() && steps.get(n)==Some(&step),UNKNOWN)?;
@@ -281,16 +295,39 @@ impl<'a> Batch<'a> {
             }
         }
         let updated = update && failure.is_none();
-        let config: Pins = self.plan.expected.keys().map(|name| {
-            let pins = if updated { &self.proposed } else { &self.plan.selection.files };
-            (name.clone(),pins[name].clone())
-        }).collect();
+        let pins = if updated { &self.proposed } else { &self.plan.selection.files };
+        let mut config=Pins::new();
+        for index in 0..self.plan.members.len() {
+            let name=self.plan.body(index)?;
+            config.insert(name.clone(),pins.get(&name).ok_or(UNKNOWN)?.clone());
+        }
+        let mut proof=json!({"commands":steps,"configurationDB":config,"failure":failure,
+            "saved":failure.is_none(),"databaseUpdated":updated});
+        let forms=self.plan.members[0].form.is_some() && failure.is_none();
+        let resource_file=job.file("form-resources.json");
+        let mut observed=None;
         if let Some((route,_)) = live {
-            need(self.config(route,updated,updated && self.plan.extended.is_some())? == json!(config),UNKNOWN)?;
+            let current=self.config(route,updated,updated && self.plan.extended.is_some())?;
+            need(current["modules"]==json!(config),UNKNOWN)?;
+            if forms {
+                let initial=self.initial.as_ref().ok_or(UNKNOWN)?;
+                let now=&current["resources"];
+                if !updated { need(now==initial,UNKNOWN)?; }
+                persist(&resource_file,now.clone())?;
+                observed=Some(now.clone());
+            }
+        }
+        if forms {
+            let raw=bounded(&resource_file,M)?;
+            let resources:Pins=serde_json::from_slice(&raw).map_err(|_|UNKNOWN)?;
+            need(resources.len()==self.plan.members.len() && self.plan.members.iter().all(|m|
+                resources.get(&m.uuid).is_some_and(|v|hex(v,64))),UNKNOWN)?;
+            need(pin_json(&resource_file,&hash(&json!(resources))?)?==json!(resources),UNKNOWN)?;
+            need(observed.is_none_or(|v|v==json!(resources)),UNKNOWN)?;
+            proof["formResources"]=json!(resources);
         }
         self.inputs(&job)?;
-        Ok(json!({"commands":steps,"configurationDB":config,"failure":failure,
-            "saved":failure.is_none(),"databaseUpdated":updated}))
+        Ok(proof)
     }
 
     fn result(&self, f:&Fixture, a:&Value, live:Option<(&Route,&Inputs)>) -> Check<Value> {
@@ -310,6 +347,11 @@ impl<'a> Batch<'a> {
             no_file(&self.root.join("saved.json"))?;
             Value::Null
         };
+        if applied && self.plan.members[0].form.is_some() {
+            for member in &self.plan.members {
+                need(save["formResources"][&member.uuid]!=update["formResources"][&member.uuid],UNKNOWN)?;
+            }
+        }
         let mut identities = BTreeSet::new();
         for proof in [&save,&update] {
             if proof.is_null() { continue; }
@@ -351,7 +393,7 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
     bind(a,prepared)?;
     let id = key(a,&plan.members)?;
     let req = route.request(a);
-    let batch = Batch::new(plan,route.base.join(&id),hash(&req)?)?;
+    let mut batch = Batch::new(plan,route.base.join(&id),hash(&req)?)?;
     let f = &route.reader.fixture;
     let inputs = plan.inputs(f).map_err(|_|INPUT)?;
     let mut holds = vec![directory(&f.seed.dir)?,directory(&f.seed.dir.join("database"))?,
@@ -360,8 +402,12 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
     for file in plan.expected.keys() {
         let old = pinned(&job.join("files").join(file),&plan.selection.files[file],M)?;
         let proposed = preflight::stored_bytes(file,inputs.bodies.get(file).ok_or(INPUT)?)?;
-        need(normalized(&preflight::stored_bytes(file,&old)?).map_err(|_|INPUT)? !=
-            normalized(&proposed).map_err(|_|INPUT)?,INPUT)?;
+        if file.ends_with("/Ext/Form.xml") {
+            need(plan.members[0].form.is_some() && old!=proposed,INPUT)?;
+        } else {
+            need(normalized(&preflight::stored_bytes(file,&old)?).map_err(|_|INPUT)? !=
+                normalized(&proposed).map_err(|_|INPUT)?,INPUT)?;
+        }
         let path = job.join("payload").join(file);
         for dir in path.ancestors().skip(1).take_while(|d| *d!=job) {
             holds.push(directory(dir)?);
@@ -370,7 +416,9 @@ pub(super) fn start(route:&mut Route,plan:&Plan,prepared:&Value,job:&Path,a:&Val
     }
     need(plan.receipt(route,job)? == *prepared,UNKNOWN)?;
     no_file(&batch.root)?;
-    batch.config(route,false,false)?;
+    let forms=plan.members[0].form.is_some();
+    let before=batch.config(route,false,forms)?;
+    if forms {batch.initial=Some(before["resources"].clone());}
     environment::check_inherited()?;
     // From this point any error is uncertain. Only a terminal receipt can
     // release the claim. A new key or process never re-enters this branch.
