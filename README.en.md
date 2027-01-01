@@ -10,6 +10,8 @@ For one existing managed report form in a fresh two-user training repository, th
 
 For layout or module edits from one sealed plan, configure `actions.managedReportForm.reviewedPlan` and `actions.receive` on a fresh pair. Supply `planFingerprint` on capture, save, commit and get, along with separate permissions. Each action verifies the pinned snapshots and package. A matching module alone cannot authorize a different form resource. The existing profile without a plan stays module-only.
 
+After a layout-only commit, `--committed-module` can read identical BSL in both versions of the first training client. The server requires a reviewed layout change and verifies distinct full form resources against the original and committed revisions. This also covers symbol search and context in the observed module.
+
 After commit and before database update, start separate `--saved-modules` sessions with `--committed-module` on the closed first client. `database_saved` reads revision 1 and `main_saved` reads revision 2. Symbol and context queries recheck observed sources. The training pair is required for these reads. The public tests use synthetic inputs.
 
 For 1–32 existing managed forms, set `mode` to `plan` in the managed forms profile and add a `planName`. Call `plan_change` with that name, the pinned Git revision as `gitBase`, and exactly the changed relative layout and module paths as `changedPaths`. Pass the returned operation ID as `planOperationId`, the plan fingerprint and the pinned saved directory as `baselineRoot` to `prepare_forms_from_plan`. The server verifies both local snapshots and writes three files per form. No Git scan, 1C session or deployment is involved. Review mode checks existing results without repairing them.

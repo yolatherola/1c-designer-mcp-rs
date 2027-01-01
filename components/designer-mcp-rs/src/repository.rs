@@ -238,8 +238,11 @@ impl Reader {
                                 .ok_or("REPOSITORY_BUDGET")?;
                             let used = usage(&result["databaseRead"])?
                                 .checked_add(usage(&parent["databaseRead"])?).ok_or("REPOSITORY_BUDGET")?;
+                            let reviewed=plan.saved_resources(&sealed,id)?;
                             seal = Some(sealed);
-                            Some(self.saved_grant(main, used)?)
+                            Some(repository::history::report::FormRead {
+                                pair:self.saved_grant(main, used)?, reviewed,
+                            })
                         } else { None };
                         let (history, source) = repository::history::report::existing_form(
                             db, repo, selected.version, &scope, &form.report, &form.name, &form.initial_pack, grant,

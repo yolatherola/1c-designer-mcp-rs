@@ -20,6 +20,20 @@ impl Plan {
     pub(super) fn review(&self) -> Option<&Review> {
         self.managed_report_form.as_ref()?.reviewed_plan.as_ref()
     }
+    pub(in crate::repository) fn saved_resources(&self, sealed:&Value, id:&str)
+        -> Check<Option<repository::history::report::ReviewedResources>>
+    {
+        let Some(review)=self.review() else { return Ok(None); };
+        let original=self.receive.as_ref().and_then(|v|v.initial_form_body_sha256.as_ref()).ok_or(SCOPE)?;
+        let current=sealed["target"]["history"]["content"]["savedResources"][format!("{id}.0")]
+            .as_str().ok_or(SOURCE)?;
+        let layout=self.baseline.get(&self.load_files()[0]).ok_or(SCOPE)?;
+        need(sealed["formLayers"]["CONFIG"]["body"]==*original
+            && sealed["formLayers"]["CONFIGSAVE"]["body"]==current && original!=current,SOURCE)?;
+        Ok(Some(repository::history::report::ReviewedResources {
+            initial:original.clone(), committed:current.into(), layout_changed:*layout!=review.layout_sha256,
+        }))
+    }
     pub(super) fn guard_review(&self, p:&Settings, guards:&mut Vec<File>) -> Check<()> {
         if let Some(review)=self.review() {
             review.guard(self,p,guards).map_err(|_|SOURCE)?;

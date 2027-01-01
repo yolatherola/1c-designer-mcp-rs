@@ -66,11 +66,69 @@ fn select<'a>(q: &'a Request<'_>) -> Check<Vec<Member<'a>>> {
     Ok(result)
 }
 
+pub(crate) struct ReviewedResources {
+    pub initial: String,
+    pub committed: String,
+    pub layout_changed: bool,
+}
+
+pub(crate) struct FormRead<'a> {
+    pub pair: crate::storage::SavedPair<'a>,
+    pub reviewed: Option<ReviewedResources>,
+}
+
+impl FormRead<'_> {
+    // A layout-only plan may have identical BSL in both revisions. Only
+    // independent matches of the entire original and committed resources
+    // can establish that the reviewed form actually changed.
+    fn verify(&self, original_module:&[u8], next:&str, old:&[u8], current:&[u8]) -> Check<()> {
+        let pair=&self.pair;
+        let different_text=pair.applied!=pair.saved;
+        let distinct=match &self.reviewed {
+            None => different_text,
+            Some(pins) => (different_text || pins.layout_changed)
+                && pins.initial!=pins.committed
+                && hash(old)==pins.initial && hash(current)==pins.committed,
+        };
+        need(hash(original_module)==pair.applied && pair.saved==next && distinct, "SAVED_PAIR_DRIFT")
+    }
+}
+
+#[test]
+fn unchanged_text_requires_two_distinct_reviewed_resources_and_a_layout_edit() {
+    let digest=hash(b"same text");
+    let other=hash(b"other text");
+    let mut grant=FormRead {
+        pair:crate::storage::SavedPair{main:true,applied:&digest,saved:&digest,already_read:0},
+        reviewed:None,
+    };
+    let check=|g:&FormRead<'_>| g.verify(b"same text",&digest,b"old form",b"new form");
+    assert_eq!(check(&grant),Err("SAVED_PAIR_DRIFT"));
+    grant.reviewed=Some(ReviewedResources{initial:hash(b"old form"),
+        committed:hash(b"new form"),layout_changed:false});
+    assert!(check(&grant).is_err());
+    grant.reviewed.as_mut().unwrap().layout_changed=true;
+    for main in [false,true] {
+        grant.pair.main=main;
+        check(&grant).unwrap();
+        assert!(grant.verify(b"changed",&digest,b"old form",b"new form").is_err());
+        assert!(grant.verify(b"same text",&other,b"old form",b"new form").is_err());
+        assert!(grant.verify(b"same text",&digest,b"wrong",b"new form").is_err());
+        assert!(grant.verify(b"same text",&digest,b"old form",b"wrong").is_err());
+    }
+    grant.reviewed.as_mut().unwrap().committed=hash(b"old form");
+    assert!(grant.verify(b"same text",&digest,b"old form",b"old form").is_err());
+    grant.pair.saved=&other;
+    assert!(grant.verify(b"same text",&other,b"old form",b"new form").is_err());
+    grant.reviewed=None;
+    grant.verify(b"same text",&other,b"old form",b"new form").unwrap();
+}
+
 // An existing form advances alone from revision 1 to 2. Unlike adding a
 // new form, neither the report nor the configuration root gets a revision.
 pub(crate) fn existing_form<R: Read + Seek>(
     db: &mut R, repo: &mut R, max: u64, scope: &Scope, report: &str, form: &str,
-    pack: &[String;2], source: Option<crate::storage::SavedPair<'_>>,
+    pack: &[String;2], source: Option<FormRead<'_>>,
 ) -> Check<(Value, Option<Value>)> {
     need(source.is_none() || max == 2, SCOPE)?;
     let mut selected = None;
@@ -134,16 +192,15 @@ pub(crate) fn existing_form<R: Read + Seek>(
             compare(&table.inflate(&mut client,child.uuid,65536)?, &descriptor)?;
             compare(&table.inflate(&mut client,&format!("{}.0",child.uuid),65536)?, &old)?;
             let original_text = module_bytes(FORM,&old)?;
-            need(hash(&original_text) == grant.applied && grant.applied != grant.saved
-                && grant.saved == scope.next, "SAVED_PAIR_DRIFT")?;
+            grant.verify(&original_text,scope.next,&old,&stored)?;
             need(archive(&objects,pack,&original)? == payload, PACK)?;
             applied = Some(original_text);
         }
         resources.finish(None)?;
         let read = client.verify()?;
         if let Some(grant) = source {
-            let bytes = if grant.main { text.as_slice() } else { applied.as_deref().ok_or(SCOPE)? };
-            selected = Some(crate::storage::saved_reply(bytes, &read, &grant)?);
+            let bytes = if grant.pair.main { text.as_slice() } else { applied.as_deref().ok_or(SCOPE)? };
+            selected = Some(crate::storage::saved_reply(bytes, &read, &grant.pair)?);
         }
         // Physical read counts can vary with packing and are not part of
         // the immutable content digest.

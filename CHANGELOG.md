@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Чтение после изменения разметки / Reading after a layout-only edit
+
+- Исправлен ложный отказ `SAVED_PAIR_DRIFT` при чтении одинакового BSL после помещения формы по плану. Сверяются оба полных ресурса формы и подтверждение изменения разметки. Проверка на двух учебных парах требует 1С 8.3.18 x86 при создании стенда.
+- Identical module text no longer blocks reading a verified layout-only commit. Offline tests reject substituted resources and missing layout evidence. Legacy grants retain their original requirements.
+
 ### Одна форма в учебном хранилище / One reviewed form in a training repository
 
 - План одной существующей формы отчёта связан с проверкой захвата, сохранением, помещением и получением вторым пользователем. На искусственной паре 8.3.18 x86 подтверждены изменение XML и BSL в одной версии и отказ при чужом захвате. Для проверки правил без платформы доступны тесты `repository::actions`.
