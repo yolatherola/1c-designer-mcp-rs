@@ -112,12 +112,18 @@ struct Object {
     default: String,
     files: Pins,
 }
-struct Selection {
+pub(super) struct Selection {
     list: Vec<u8>,
     objects: Vec<Object>,
-    files: Pins,
+    pub(super) files: Pins,
 }
 fn select(a: &Value, targets: &Value, base: &Pins) -> Check<Selection> {
+    select_bound(a, targets, base, 8)
+}
+pub(super) fn select_modules(a: &Value, targets: &Value, base: &Pins) -> Check<Selection> {
+    select_bound(a, targets, base, 32)
+}
+fn select_bound(a: &Value, targets: &Value, base: &Pins, limit: usize) -> Check<Selection> {
     let _ = request_key(a)?;
     need(only(a, &["request_key", "source_domain", "targets"]), ARG)?;
     match a["source_domain"].as_str() {
@@ -127,7 +133,7 @@ fn select(a: &Value, targets: &Value, base: &Pins) -> Check<Selection> {
     }
     let items = a["targets"]
         .as_array()
-        .filter(|t| (1..=8).contains(&t.len()))
+        .filter(|t| (1..=limit).contains(&t.len()))
         .ok_or(BAD_TARGET)?;
     let mut list = String::from("\u{feff}");
     let mut objects = Vec::new();
@@ -410,6 +416,13 @@ fn export_args(stand: &Path, job: &Path) -> Check<Vec<String>> {
     ])
 }
 
+// Keep the checked directories, selection and platform image locked through
+// validation and publication, including callers that stage a separate payload.
+pub(super) struct Export {
+    pub(super) job: PathBuf,
+    _guards: [File; 7],
+}
+
 pub(super) struct Route<'a> {
     pub(super) reader: &'a Reader,
     pub(super) base: PathBuf,
@@ -470,13 +483,12 @@ impl<'a> Route<'a> {
         crate::profile::with_held(db, |_| Ok(Value::Null))?;
         Ok(())
     }
-    fn request(&self, a: &Value) -> Value {
+    pub(super) fn request(&self, a: &Value) -> Value {
         json!({"prepared":self.reader.pin,"install":self.reader.fixture.seal,
                "adapterSha256":self.exe,"database":self.db,"arguments":a,"automaticRetry":false})
     }
-    fn receipt(&self, job: &Path, req: &Value, selection: &Selection) -> Check<Value> {
+    pub(super) fn verify_export(&self, job: &Path, req: &Value, selection: &Selection) -> Check<Value> {
         let args = &req["arguments"];
-        let key = request_key(args)?;
         let f = &self.reader.fixture;
         let argv = export_args(&f.seed.dir, job)?;
         need(
@@ -490,6 +502,11 @@ impl<'a> Route<'a> {
         )?;
         let state = load(&job.join("process.json"))?;
         after::gone(&state)?;
+        Ok(state)
+    }
+    fn receipt(&self, job: &Path, req: &Value, selection: &Selection) -> Check<Value> {
+        let key = request_key(&req["arguments"])?;
+        let state = self.verify_export(job, req, selection)?;
         let (objects, snapshot) = object_rows(&job.join("files"), selection)?;
         let result = json!({"status":"ok","code":"INSPECTION_VERIFIED","sourceDomain":DOMAIN,
             "requestKey":key,"adapterSha256":self.exe,"requestSha256":digest(req)?,
@@ -501,7 +518,7 @@ impl<'a> Route<'a> {
         )?;
         Ok(result)
     }
-    fn execute(&mut self, req: &Value, selection: &Selection) -> Check<Value> {
+    pub(super) fn export(&mut self, req: &Value, selection: &Selection) -> Check<Export> {
         let f = &self.reader.fixture;
         let key = request_key(&req["arguments"])?;
         let job = self.base.join(key);
@@ -583,8 +600,12 @@ impl<'a> Route<'a> {
             UNKNOWN,
         )?;
         self.check()?;
-        let result = self.receipt(&job, req, selection)?;
-        let terminal = publish_signal(&job.join("receipt.json"), result.clone())?;
+        Ok(Export { job, _guards: [_root, _stand, _db, _job, _out, _list, _image] })
+    }
+    fn execute(&mut self, req: &Value, selection: &Selection) -> Check<Value> {
+        let export = self.export(req, selection)?;
+        let result = self.receipt(&export.job, req, selection)?;
+        let terminal = publish_signal(&export.job.join("receipt.json"), result.clone())?;
         append(&mut self.index, &terminal)?;
         Ok(result)
     }

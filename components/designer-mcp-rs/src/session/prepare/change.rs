@@ -5,6 +5,7 @@ use super::metadata::{self, Route};
 use super::*;
 use rmcp::model::{Tool, ToolAnnotations};
 mod bundle;
+pub(crate) mod deployment;
 
 const PREPARE: &str = "prepare_change";
 const SAVE: &str = "save_prepared_sources";
@@ -98,11 +99,17 @@ fn hash(data: &Value) -> Check<String> {
     Ok(sha256(&serde_json::to_vec(data).map_err(|_| ARG)?))
 }
 pub(super) fn enabled(seed: &Seed) -> bool {
-    seed.install.get("commonChange").is_some()
+    seed.install.get("commonChange").is_some() || seed.install.get("moduleDeployment").is_some()
 }
 pub(super) fn validate_mode(seed: &Seed) -> Check<()> {
     if !enabled(seed) {
         return Ok(());
+    }
+    if let Some(profile) = seed.install.get("moduleDeployment") {
+        need(seed.assets.len() == 38
+            && ["metadata", "session", "supervisor", "guard", "commonChange"]
+                .iter().all(|k| seed.install.get(k).is_none()), MODE)?;
+        return deployment::validate(profile);
     }
     let a = &seed.install["commonChange"];
     need(
@@ -839,7 +846,13 @@ fn run(r: &mut Route, name: &str, a: &Value) -> Check<Value> {
     Ok(accepted(receipt, false))
 }
 impl Reader {
+    pub(crate) fn deployment(&self) -> bool {
+        self.fixture.seed.install.get("moduleDeployment").is_some()
+    }
     pub(crate) fn change_call(&self, name: &str, a: Value) -> Result<Value, Value> {
+        if self.deployment() {
+            return deployment::dispatch(self, name, &a);
+        }
         let result = Route::open(self).and_then(|mut route| {
             let answer = run(&mut route, name, &a);
             crate::profile::with_held(route.index, |_| answer)

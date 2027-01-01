@@ -60,6 +60,7 @@ impl ReadProfile {
             Self::Clients(_) => platform::RESOLVE,
             Self::Repository(_) => CAPTURE,
             Self::Prepared(p) if p.modules => MODULE,
+            Self::Prepared(p) if p.deployment() => change::deployment::PREPARE,
             _ => READ,
         }
     }
@@ -298,7 +299,11 @@ impl Server {
             if let Some(ReadProfile::Placement(reader)) = &self.profile {
                 status["reportPlacement"] = reader.status();
             }
-            if self.change().is_some() {
+            if self.change().is_some_and(|p| p.deployment()) {
+                status["moduleDeployment"] = json!({"configured":true,"artificialFileDB":true,
+                    "preparationOnly":true,"automaticRetry":false,"durableStatusTool":"mixed_package_status",
+                    "writeAuthorized":false,"repository":false});
+            } else if self.change().is_some() {
                 status["prepared_source_change"] = json!({"configured":true,"artificialFileDB":true,
                     "automaticRetry":false,"durableStatusTool":"operation_status","repository":false});
             }
@@ -426,6 +431,9 @@ impl ServerHandler for Server {
                 return reader.action_tool(name);
             }
         }
+        if self.change().is_some_and(|p| p.deployment()) && name != STATUS {
+            return change::deployment::tool(name);
+        }
         if self.change().is_some() && name != STATUS {
             return if name == READ {
                 tool(READ)
@@ -487,6 +495,7 @@ impl ServerHandler for Server {
                 .chain(saved::TOOLS)
                 .chain([platform::RESOLVE])
                 .chain(change::TOOLS)
+                .chain(change::deployment::TOOLS)
                 .chain([
                     actions::LOCK,
                     actions::RELEASE,

@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Совместная подготовка модулей / Existing module groups
+
+Команда `prepare_existing_module_deployment` на отдельной учебной FileDB проверяет выбранные общие модули и модули объектов документов по сохранённой конфигурации. Команда `mixed_package_status` читает результат без запуска 1С. Тесты формата пакетов доступны из чистого клона. Проверен стенд 8.3.18 x86. Применение коллекции и приёмка 8.3.27 x64 ещё предстоят.
+
+On an isolated FileDB, `prepare_existing_module_deployment` checks common modules and document object modules against a fresh saved selection. Use `mixed_package_status` to read the recorded result without launching Designer. Package validation tests run from a clean clone. The fixture used 8.3.18 x86. Applying the group and verifying 8.3.27 x64 are pending.
+
 ### Сохранение общего модуля / Common module save
 
 Режим `rust-common-bundle-v2` проверяет пакет BSL перед сохранением и обновлением базы. Каждое действие требует отдельного разрешения. Проверку пакета и защиту файлов можно проверить из чистого клона без 1С. Сохранение и обновление проверены на отдельной учебной FileDB 8.3.18 x86. Проверка 8.3.27 x64 ещё предстоит.
