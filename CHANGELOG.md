@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Проверка отчёта в FileDB / Report verification in a closed FileDB
+
+- Сверка перед захватом связывает исходные файлы с квитанцией помещения и сохранёнными ресурсами учебной FileDB. Повторная проверка перед сохранением требует подтверждённого владельца.
+- The staging profile checks the previous commit and current saved resources. A completed save and an uncertain operation return distinct diagnostics.
+
 ### Регистрация отчёта перед добавлением формы / Report registration before adding a form
 
 - Добавлена проверка отдельного снимка `savedParent` в плане из пяти файлов. Отсутствие новой формы ожидаемо. Повреждённое описание, расхождение UUID и лишние файлы блокируют план.

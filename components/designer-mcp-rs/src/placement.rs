@@ -39,7 +39,7 @@ pub fn tool(name: &str) -> Option<Tool> {
         return version::commit::tool(name);
     }
     let (key, message, schema) = match name {
-        RECONCILE => (RECONCILE, "Recheck the registered report and its module against a separately pinned saved snapshot. No live access or capture permission.",
+        RECONCILE => (RECONCILE, "Recheck the saved report. With staging, also check the closed training FileDB, prior commit and capture state. No live editor or write access.",
             json!({"type":"object","additionalProperties":false,
                 "required":["sourcePlanOperationId","sourceFingerprint","objectName"],"properties":{
                     "sourcePlanOperationId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
@@ -326,25 +326,43 @@ impl Reader {
                     "sourceFingerprint":stored.fingerprint,"objectName":stored.parent}),STALE)?;
                 let (plan,fingerprint,parent) = self.inspect(&stored.request)?;
                 need(fingerprint == stored.fingerprint && parent == stored.parent,DRIFT)?;
-                Ok(json!({"state":"Succeeded","sourcePlanOperationId":stored.id,
+                let mut reply=json!({"state":"Succeeded","sourcePlanOperationId":stored.id,
                     "sourceFingerprint":fingerprint,"savedParent":plan["savedParent"],
                     "localOnly":true,"captureAuthorized":false,"commitAuthorized":false,
-                    "writeAuthorized":false,"diagnosticCode":null}))
+                    "writeAuthorized":false,"diagnosticCode":null});
+                if let Some(b)=self.history.as_ref().filter(|b| b.can_stage()) {
+                    reply["repositoryCheck"]=b.parent_check(self,stored,&plan)?;
+                }
+                Ok(reply)
             }
             REQUIREMENTS => {
                 let stored = slot.as_mut().ok_or(STALE)?;
                 need(args == json!({"operationId":stored.id}), STALE)?;
-                let (_, fingerprint, parent) = self.inspect(&stored.request)?;
+                let (plan, fingerprint, parent) = self.inspect(&stored.request)?;
                 need(fingerprint == stored.fingerprint && parent == stored.parent, DRIFT)?;
-                stored.checked = true;
-                Ok(json!({"operationId":stored.id,"ready":true,"diagnosticCode":null,
+                stored.checked = false;
+                let mut reply=json!({"operationId":stored.id,"ready":true,"diagnosticCode":null,
                     "planName":"report-placement-plan","fingerprint":fingerprint,
                     "repositoryObjects":[parent],"initialStatus":"unverified",
                     "objectStates":[{"repositoryObject":parent,"status":"unverified",
                         "acknowledgedUtc":null,"evidence":null}],
                     "acceptedEvidence":[],"requiredPermission":"capture","nextAction":"verify_repository_owner",
                     "deployBlockedWhileUnknown":true,"localOnly":true,"captureAuthorized":false,
-                    "commitAuthorized":false}))
+                    "commitAuthorized":false});
+                if let Some(b)=self.history.as_ref().filter(|b| self.has_saved_parent() && b.can_stage()) {
+                    let proof=b.parent_check(self,stored,&plan)?;
+                    reply["initialStatus"]=proof["capture"].clone();
+                    reply["objectStates"][0]["status"]=proof["capture"].clone();
+                    reply["repositoryCheck"]=proof;
+                    if reply["initialStatus"]=="owned" {
+                        reply["nextAction"]=json!("confirm_save_permission");
+                        reply["requiredPermission"]=json!("save");
+                    } else {
+                        reply["nextAction"]=json!("confirm_capture_permission");
+                    }
+                }
+                stored.checked = true;
+                Ok(reply)
             }
             OPERATION | LOCK | SAVE if self.can_stage() => {
                 self.history.as_ref().ok_or(SCOPE)?.stage_action(self,slot.as_ref(),name,args)

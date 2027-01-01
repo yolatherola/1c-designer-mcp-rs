@@ -490,6 +490,7 @@ fn archive(objects: &Path, pack: &[String;2], address: &[u8]) -> Check<Vec<u8>> 
 
 // Independent startup observations for exactly one existing object.
 pub(crate) struct Baseline<'a> {
+    pub registration: Option<&'a str>,
     pub pack: Option<&'a [String;2]>,
     pub capture: &'a str,
     pub head: &'a str,
@@ -593,6 +594,17 @@ fn original<R: Read + Seek>(s:&mut Source<R>, chosen:&[Member<'_>], q:&Request<'
     Ok(expected.clone())
 }
 
+fn check_registration(bytes:&[u8],expected:&str)->Check<()> {
+    need(hash(bytes)==expected,"REPORT_REGISTRATION_DRIFT")
+}
+
+#[test]
+fn current_registration_has_to_match_the_saved_configuration_resource() {
+    let expected=hash(b"registered");
+    check_registration(b"registered",&expected).unwrap();
+    assert_eq!(check_registration(b"changed",&expected),Err("REPORT_REGISTRATION_DRIFT"));
+}
+
 // This read never grants a write. A subsequent call starts again from the
 // held files and the original source fingerprint, including the capture row.
 pub(crate) fn prepare<R: Read + Seek>(
@@ -666,6 +678,12 @@ pub(crate) fn stage<R: Read + Seek>(
         files.push((path,packed));
     }
     need(&old == baseline.resources,"REPORT_PARENT_RESOURCE_DRIFT")?;
+    if let Some(digest)=baseline.registration {
+        need(q.version==3 && parent.class==REPORT,SCOPE)?;
+        let main=Resources::open(&mut client,q.root)?.main;
+        check_saved_names(&main.names,q.root,false)?;
+        check_registration(&main.inflate(&mut client,q.root,65536)?,digest)?;
+    }
     let current = match step {
         Step::Prepare => current_hashes(&mut client,&chosen,q,true)?,
         Step::Loaded(_) => current_hashes(&mut client,&chosen,q,false)?,
@@ -677,13 +695,17 @@ pub(crate) fn stage<R: Read + Seek>(
     for (path,packed) in files {
         need(profile::bounded(&path,65536)? == packed,"EXTERNAL_CHANGED")?;
     }
-    Ok(json!({
+    let mut result=json!({
         "repositoryVersion":prior,"versionRecordSha256":head,"captureSha256":hash(&record),
         "existingParent":parent.selector,"capture":capture,"newMembersAbsent":new_ids.len(),
         "previousResourceHashes":old,"savedResourceHashes":current,"moduleTextVerified":true,
         "commentSha256":q.comment,"actorSha256":q.actor,"exportedXmlCompared":false,
         "databaseRead":client.verify()?,"repositoryRead":s.verify()?
-    }))
+    });
+    if baseline.registration.is_some() && !matches!(step,Step::Prepare) {
+        result["registrationVerified"]=json!(true);
+    }
+    Ok(result)
 }
 
 pub(crate) fn inspect<R: Read + Seek>(db: &mut R, repo: &mut R, q: &Request<'_>) -> Check<Value> {

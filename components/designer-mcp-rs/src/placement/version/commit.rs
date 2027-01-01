@@ -144,6 +144,40 @@ fn journal(dir: &Path, data: &Value, top: bool) -> Check<()> {
 }
 
 impl Binding {
+    fn previous_commit(&self,pin:&str)->Check<Value> {
+        let folder=self.slot(2);
+        let receipt=read(&folder.join("verified.json")).map_err(|_|UNCERTAIN)?;
+        let raw=pinned(&folder.join("evidence.json"),pin,65536).map_err(|_|UNCERTAIN)?;
+        let previous:Value=serde_json::from_slice(&raw).map_err(|_|UNCERTAIN)?;
+        journal(&folder,&previous,true).map_err(|_|UNCERTAIN)?;
+        need(receipt["evidenceSha256"]==pin && previous["ownerSha256"]==self.owner_sha256
+            && previous["commitCount"]==1 && previous["verification"]["version"]==2
+            && previous["verification"]["capturesFree"]==true
+            && absent(&folder.join("review.json")),UNCERTAIN)?;
+        Ok(previous)
+    }
+
+    // The exported XML hashes and the internal CONFIGSAVE hashes belong to
+    // different representations. Tie both to the same committed version.
+    pub(super) fn registration(&self,plan:&Value,prior:&Preparation)->Check<Option<String>> {
+        let Some(snapshot)=plan.get("savedParent") else {return Ok(None)};
+        let Some(pin)=self.staging.as_ref().and_then(|g|g.previous_evidence_sha256.as_deref())
+            .or_else(||self.commit.as_ref().and_then(|g|g.previous_evidence_sha256.as_deref()))
+            else {return Ok(None)};
+        let previous=self.previous_commit(pin)?;
+        let digest=previous["journal"]["source.json"].as_str().ok_or(UNCERTAIN)?;
+        let raw=pinned(&self.slot(2).join("source.json"),digest,65536).map_err(|_|UNCERTAIN)?;
+        let export:Value=serde_json::from_slice(&raw).map_err(|_|UNCERTAIN)?;
+        let verified=&previous["verification"];
+        need(previous["exportedXmlCompared"]==true && previous["rootPermission"]==true
+            && verified["clientBound"]==true && verified["authorAndCommentVerified"]==true
+            && verified["resourcePinsVerified"]==true && verified["savedResourcesCompared"]==true
+            && verified["versionRecordSha256"]==prior.previous_version_sha256
+            && verified["members"]==export["members"],MISMATCH)?;
+        registration_hash(snapshot,&self.root_uuid,&export,&verified["savedResourceHashes"],
+            &prior.previous_resource_hashes).map(Some)
+    }
+
     pub(in crate::placement) fn action_id(&self) -> Check<Value> {
         Ok(json!(self.commit.as_ref().ok_or(DENIED)?.operation_id))
     }
@@ -253,18 +287,12 @@ impl Job<'_> {
             self.staging_receipt()?;
         }
         if let Some(pin) = &self.grant.previous_evidence_sha256 {
-            let folder = self.b.slot(2);
-            let receipt = read(&folder.join("verified.json"))?;
-            let old = pinned(&folder.join("evidence.json"),pin,65536)?;
-            let previous: Value = serde_json::from_slice(&old).map_err(|_| UNCERTAIN)?;
-            journal(&folder,&previous,true)?;
+            let previous=self.b.previous_commit(pin)?;
             let verified = &previous["verification"];
-            need(receipt["evidenceSha256"] == *pin && previous["ownerSha256"] == self.b.owner_sha256
-                && previous["operationId"] != self.grant.operation_id && previous["commitCount"] == 1
-                && verified["version"] == 2 && verified["capturesFree"] == true
-                && verified["versionRecordSha256"] == self.prepared["proof"]["versionRecordSha256"]
-                && verified["members"][&self.source.parent] == self.prepared["reportMembers"][&self.source.parent]
-                && absent(&folder.join("review.json")), UNCERTAIN)?;
+            need(previous["operationId"]!=self.grant.operation_id
+                && verified["versionRecordSha256"]==self.prepared["proof"]["versionRecordSha256"]
+                && verified["members"][&self.source.parent]==self.prepared["reportMembers"][&self.source.parent],
+                UNCERTAIN)?;
         } else {
             need(absent(&self.b.slot(3)), UNCERTAIN)?;
         }
@@ -380,9 +408,51 @@ impl Job<'_> {
     }
 }
 
+fn registration_hash(snapshot:&Value, root:&str, export:&Value, resources:&Value, prior:&Hashes)
+    -> Check<String> {
+    let name=snapshot["objectName"].as_str().ok_or(SCOPE)?;
+    let uuid=snapshot["objectUuid"].as_str().ok_or(SCOPE)?;
+    let files=snapshot["sourceHashes"].as_object().ok_or(SCOPE)?;
+    let module=format!("{uuid}.0");
+    need(snapshot["configurationUuid"]==root && export["members"]["Configuration"]==root
+        && export["members"][name]==uuid && files.len()==3 && files.contains_key("Configuration.xml")
+        && files.iter().all(|(path,h)| h.as_str().is_some_and(|s|hex(s,64)) && export["files"][path]==*h)
+        && prior.len()==2 && prior.contains_key(uuid) && prior.contains_key(&module)
+        && prior.iter().all(|(key,h)|resources[key]==*h),MISMATCH)?;
+    resources[root].as_str().filter(|h|hex(h,64)).map(str::to_owned).ok_or(MISMATCH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parent_snapshot_and_internal_resources_must_both_match_the_prior_commit() {
+        let paths=["Configuration.xml","Reports/Example.xml","Reports/Example/Ext/ObjectModule.bsl"];
+        let files=Hashes::from_iter(paths.iter().enumerate().map(|(i,k)|
+            (k.to_string(),sha256(&[i as u8]))));
+        let prior=Hashes::from([("report".into(),"a".repeat(64)),("report.0".into(),"b".repeat(64))]);
+        let snapshot=json!({"configurationUuid":"root","objectUuid":"report",
+            "objectName":"Report.Example","sourceHashes":files});
+        let export=json!({"members":{"Configuration":"root","Report.Example":"report"},"files":files});
+        let resources=json!({"root":"c".repeat(64),"report":"a".repeat(64),"report.0":"b".repeat(64)});
+        let check=|data:&Value,stored:&Value| registration_hash(&snapshot,"root",data,stored,&prior);
+        assert_eq!(check(&export,&resources).unwrap(),"c".repeat(64));
+        for key in paths {
+            let mut other=export.clone();
+            other["files"][key]=json!("f".repeat(64));
+            assert_eq!(check(&other,&resources),Err(MISMATCH));
+        }
+        for key in ["Configuration","Report.Example"] {
+            let mut other=export.clone();
+            other["members"][key]=json!("other");
+            assert_eq!(check(&other,&resources),Err(MISMATCH));
+        }
+        for key in ["root","report","report.0"] {
+            let mut other=resources.clone();
+            other[key]=Value::Null;
+            assert_eq!(check(&export,&other),Err(MISMATCH));
+        }
+    }
     #[test]
     fn report_commit_binds_both_permissions_and_preparation() {
         let grant = Authority { saved_evidence_sha256:None,operation_id:"a".repeat(32),owner_birth:"b".repeat(16),

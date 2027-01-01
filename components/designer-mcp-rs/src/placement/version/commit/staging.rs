@@ -42,7 +42,7 @@ pub(in crate::placement::version) struct Grant {
     allow_root: bool,
     allow_capture: bool,
     allow_save: bool,
-    previous_evidence_sha256: Option<String>,
+    pub(super) previous_evidence_sha256: Option<String>,
     pub(in crate::placement::version) baseline: Preparation,
 }
 
@@ -124,6 +124,49 @@ fn receipt(b:&Binding,save:bool) -> Check<(Value,String)> {
 }
 
 impl Binding {
+    // Same owner, ticket, previous commit and pinned resources as the writer.
+    // Do not create a slot, launch Designer or acknowledge an uncertain write.
+    pub(in crate::placement) fn parent_check(&self,reader:&Reader,source:&Plan,plan:&Value)->Check<Value> {
+        let grant=self.staging.as_ref().ok_or(REFUSED)?;
+        need(self.version==3 && reader.has_saved_parent(),REFUSED)?;
+        let held=!absent(&claim(self,false));
+        let auth=grant.grant(held);
+        let check_slots=|| {
+            if !absent(&claim(self,true)) {
+                let saved=self.stage_status(reader,true,&grant.save_id)?;
+                let captured=self.stage_status(reader,false,&grant.capture_id)?;
+                need(saved["resultKnown"]==true && captured["resultKnown"]==true
+                    && saved["result"]["captureEvidenceSha256"]==captured["evidenceSha256"]
+                    && saved["result"]["sourceFingerprint"]==source.fingerprint
+                    && captured["result"]["sourceFingerprint"]==source.fingerprint,UNSET)?;
+                return Err(CLAIMED);
+            }
+            need(absent(&self.slot(3)) && held!=absent(&claim(self,false)),UNSET)
+        };
+        check_slots()?;
+        let mut context=json!({"proof":{"versionRecordSha256":grant.baseline.previous_version_sha256},
+            "reportMembers":plan["members"]});
+        if held {
+            let current=self.stage_status(reader,false,&grant.capture_id)?;
+            context["captureEvidenceSha256"]=current["evidenceSha256"].clone();
+        }
+        let job=self.job(reader,source,&context,&auth,claim(self,held))?;
+        job.prior()?;
+        let proof=if held {
+            let pin=job.captured()?;
+            let checked=job.observe_step(Step::Held(&pin))?;
+            need(job.captured()?==pin,UNSET)?;
+            checked
+        } else {
+            job.observe_step(Step::Free)?
+        };
+        check_slots()?;
+        job.prior()?;
+        need(proof["registrationVerified"]==true && proof["existingParent"]==source.parent
+            && proof["newMembersAbsent"]==1 && proof["repositoryVersion"]==2,PRIOR)?;
+        Ok(proof)
+    }
+
     fn stage_status(&self,reader:&Reader,save:bool,id:&str)->Check<Value> {
         if absent(&claim(self,save)) {
             return Ok(json!({"state":"NotStarted","operationId":id,"automaticRetry":false,"writeAuthorized":false}));
@@ -188,10 +231,12 @@ impl Job<'_> {
         let lock=claim(self.b,false);
         let save=claim(self.b,true);
         if absent(&lock) && absent(&save) {
-            return need(self.grant.saved_evidence_sha256.is_none(),PRIOR);
+            return need(self.grant.saved_evidence_sha256.is_none() && !self.reader.has_saved_parent(),PRIOR);
         }
         let (captured,first)=receipt(self.b,false).map_err(|_|UNSET)?;
         let (saved,pin)=receipt(self.b,true).map_err(|_|UNSET)?;
+        let expected=self.reader.saved_parent.as_ref().map(|p|json!(p.package.pins)).unwrap_or(Value::Null);
+        need(captured["registeredParentHashes"]==expected && saved["registeredParentHashes"]==expected,PRIOR)?;
         need(self.grant.saved_evidence_sha256.as_deref()==Some(&pin)
             && saved["captureEvidenceSha256"]==first && saved["profileSha256"]==captured["profileSha256"]
             && saved["operationId"]!=self.grant.operation_id && captured["operationId"]!=self.grant.operation_id
@@ -299,7 +344,7 @@ impl Job<'_> {
         };
         self.prior()?;
         self.live.verify()?;
-        let evidence=json!({"operationId":self.grant.operation_id,"action":if save {SAVE}else{LOCK},
+        let mut evidence=json!({"operationId":self.grant.operation_id,"action":if save {SAVE}else{LOCK},
             "sourceFingerprint":self.source.fingerprint,"profileSha256":self.reader.pin,
             "ownerSha256":self.b.owner_sha256,"databaseId":self.b.database_id,"repositoryId":self.b.repository_id,
             "version":self.b.version,"parent":self.source.parent,"members":self.prepared["reportMembers"],
@@ -308,6 +353,10 @@ impl Job<'_> {
             "contentVerified":save,"proposedHashes":self.reader.saved.pins,
             "originalHashes":original.pins,"savedHashes":hashes,"savedResourceHashes":proof["savedResourceHashes"],
             "journal":self.journal,"automaticRetry":false,"commitAuthorized":false});
+        if let Some(source)=&self.reader.saved_parent {
+            need(proof["registrationVerified"]==true,PRIOR)?;
+            evidence["registeredParentHashes"]=json!(source.package.pins);
+        }
         let digest=persist(&self.dir.join("evidence.json"),evidence)?;
         persist(&self.dir.join("verified.json"),json!({"evidenceSha256":digest}))?;
         Ok(())

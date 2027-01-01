@@ -183,18 +183,25 @@ impl Binding {
                         .ok_or(AUTHORITY)?;
                     let before: Hashes = serde_json::from_value(plan["beforeHashes"].clone())
                         .map_err(|_| SCOPE)?;
+                    let registration=self.registration(plan,p)?;
+                    if self.can_stage() && plan.get("savedParent").is_some() {
+                        need(registration.is_some(),MISMATCH)?;
+                    }
                     let baseline = report::Baseline {
+                        registration:registration.as_deref(),
                         pack:p.previous_pack.as_ref(),
                         capture:&p.capture_sha256,head:head.unwrap_or(&p.previous_version_sha256),
                         comment:p.previous_comment_sha256.as_deref().unwrap_or(""),
                         resources:&p.previous_resource_hashes,before:&before,
                     };
-                    if matches!(step,report::Step::Prepare) {
+                    let result=if matches!(step,report::Step::Prepare) {
                         report::prepare(db,repo,&request,&baseline)?
                     } else {
                         need(self.can_stage(),SCOPE)?;
                         report::stage(db,repo,&request,&baseline,step)?
-                    }
+                    };
+                    need(self.registration(plan,p)?==registration,DRIFT)?;
+                    result
                 } else {
                     report::inspect(db,repo,&request)?
                 };

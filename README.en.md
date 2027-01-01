@@ -4,6 +4,8 @@
 
 A local [Model Context Protocol](https://modelcontextprotocol.io/) server written in Rust for developers working with 1C:Enterprise. It speaks JSON-RPC over standard input and output.
 
+For version 3 of a closed training FileDB and its repository, combine `history.staging` and `savedParent`. Check `repositoryCheck` in the responses to `reconcile_saved_report` and `capture_requirements`. The server compares the registration, report and module with the prior verified commit and checks the capture owner. Carry the original snapshot into the commit profile. Each write requires its own permission.
+
 Before adding the first managed form to an existing report, use `--report-placement` with an optional [savedParent snapshot](components/designer-mcp-rs/README.md#сверка-регистрации-перед-добавлением-первой-формы-отчёта). Pin Configuration.xml, the report descriptor and its original object module in a separate directory. The plan checks registration, name, UUID and original contents. Call `reconcile_saved_report` to recheck the same snapshot. Only the report needs capture. No live access or write permission is implied.
 
 To discover offline preparation support for existing modules, managed forms and XML templates, start a separate copy of the server with `--require-runtime-sha256 <trusted-sha256>` first. Call `runtime_identity` and `prepared_capabilities` with `{}`. Compare `preparedCapabilitiesSha256` with `registrySha256`. The catalogue describes eleven compiled package families. Use `tools/list` for the current profile. Discovery requires no 1C installation and grants no permissions.
