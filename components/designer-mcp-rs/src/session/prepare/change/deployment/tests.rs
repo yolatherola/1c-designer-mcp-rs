@@ -107,6 +107,168 @@ fn selected_main_lookup_requires_the_same_name_uuid_and_each_expected_file() {
 }
 
 #[test]
+fn extended_preflight_never_inherits_a_write_grant() {
+    for name in ["CommonForm.View","Report.R.Form.F","DataProcessor.P","WebService.Service",
+        "Document.D.Form.F","Report.R","DataProcessor.P.Form.F"] {
+        let mut v=sample();
+        v["members"][0]["objectName"]=json!(name);
+        for mode in [MODE,WRITE_MODE,preflight::MODE] {
+            v["mode"]=json!(mode);
+            assert_eq!(parse_profile(&v).is_ok(),mode==preflight::MODE);
+            let mut other=v.clone();
+            other["allowSave"]=json!(true);
+            other["allowUpdate"]=json!(true);
+            assert!(parse_profile(&other).is_err());
+            if mode==preflight::MODE {assert!(!enabled(&other));}
+        }
+    }
+    for bad in ["WebService.A.Form.X","Document.A.Form.","Report.R.Form.F.X",
+        "CommonForm.A.Form.B","CommonModule.A.Form.X","Catalog.X","Report.a/b","Report."] {
+        let mut v=sample();
+        v["mode"]=json!(preflight::MODE);
+        v["members"][0]["objectName"]=json!(bad);
+        assert!(parse_profile(&v).is_err());
+    }
+}
+
+#[test]
+fn extended_preflight_separates_owners_sources_and_bodies() {
+    let mut profile=sample();
+    profile["mode"]=json!(preflight::MODE);
+    profile["members"][0]["objectName"]=json!("Report.R.Form.View");
+    profile["members"][1]["objectName"]=json!("Report.R.Form.Edit");
+    let members=parse_profile(&profile).unwrap();
+    let pin="a".repeat(64);
+    let config=Pins::from([("Configuration.xml".into(),pin.clone())]);
+    let selected=["Reports/R/Forms/View.xml","Reports/R/Forms/View/Ext/Form.bin",
+        "Reports/R/Forms/Edit.xml","Reports/R/Forms/Edit/Ext/Form.xml",
+        "Reports/R/Forms/Edit/Ext/Form/Module.bsl"].into_iter()
+        .map(|p|(p.to_owned(),pin.clone())).collect::<Pins>();
+    let mut baseline=selected.clone();
+    baseline.insert("Reports/R.xml".into(),pin.clone());
+    let scopes=preflight::scopes(&members,&selected,&baseline,&config).unwrap();
+    assert_eq!(scopes.len(),2);
+    assert_eq!(scopes[0].body,"Reports/R/Forms/Edit/Ext/Form/Module.bsl");
+    assert_eq!(scopes[1].body,"Reports/R/Forms/View/Ext/Form.bin");
+    assert!(scopes.iter().all(|s|s.references.contains_key("Reports/R.xml")));
+    assert!(!scopes[0].references.contains_key("Configuration.xml"));
+    assert!(preflight::scopes(&members,&baseline,&baseline,&config).is_err());
+    assert!(preflight::scopes(&members,&selected,&selected,&config).is_err());
+    assert!(preflight::scopes(&members,&selected,&baseline,&Pins::new()).is_err());
+    for name in selected.keys() {
+        let mut missing=selected.clone();
+        missing.remove(name);
+        assert!(preflight::scopes(&members,&missing,&baseline,&config).is_err());
+        missing.insert(name.clone(),"b".repeat(64));
+        assert!(preflight::scopes(&members,&missing,&baseline,&config).is_err());
+    }
+    baseline.insert("Reports/R/Forms/Edit/Ext/Form.bin".into(),pin);
+    assert!(preflight::scopes(&members,&selected,&baseline,&config).is_err());
+}
+
+fn checked_package(managed:bool) {
+    use crate::template::{forms, resources};
+    let root=std::env::temp_dir().join(format!(
+        "preflight-{:032x}", windows::core::GUID::new().unwrap().to_u128()
+    ));
+    let top=if managed {"CommonForm"}else{"WebService"};
+    let kind=top;
+    let profile=json!({"mode":preflight::MODE,"members":[member(top,2)]});
+    let mut members=parse_profile(&profile).unwrap();
+    let m=&mut members[0];
+    let cfg="00000000-1111-2222-3333-000000000001";
+    let md="http://v8.1c.ru/8.3/MDClasses";
+    let xml=format!(r#"<MetaDataObject xmlns="{md}" version="2.11"><Configuration uuid="{cfg}"><Properties><Name>Demo</Name></Properties><ChildObjects><{kind}>Demo2</{kind}></ChildObjects></Configuration></MetaDataObject>"#);
+    let model=if managed {"<FormType>Managed</FormType>"}else{""};
+    let desc=format!(r#"<MetaDataObject xmlns="{md}" version="2.11"><{kind} uuid="{}"><Properties><Name>Demo2</Name>{model}</Properties></{kind}></MetaDataObject>"#,m.uuid);
+    let layout=r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.11"/>"#;
+    let old=b"// old\r\n";
+    let new=b"// new\r\n";
+    let dir=root.join(&m.change_id);
+    let saved=dir.join("saved");
+    let source=dir.join("source");
+    let out=dir.join("out");
+    let stem=format!("{top}s/Demo2");
+    let descriptor=format!("{stem}.xml");
+    let view=format!("{stem}/Ext/Form.xml");
+    let body=format!("{stem}/Ext/{}Module.bsl",if managed {"Form/"}else{""});
+    let config=Pins::from([("Configuration.xml".into(),sha256(xml.as_bytes()))]);
+    let mut selected=Pins::from([(descriptor.clone(),sha256(desc.as_bytes())),(body.clone(),sha256(old))]);
+    if managed {selected.insert(view.clone(),sha256(layout.as_bytes()));}
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir(&source).unwrap();
+    for path in [&saved,&source] {
+        if path==&source && !managed {continue;}
+        fs::create_dir_all(path.join(&body).parent().unwrap()).unwrap();
+        fs::write(path.join("Configuration.xml"),&xml).unwrap();
+        fs::write(path.join(&descriptor),&desc).unwrap();
+        if managed {fs::write(path.join(&view),layout).unwrap();}
+    }
+    fs::write(saved.join(&body),old).unwrap();
+    let candidate=if managed {source.join(&body)}else{source.join(format!("{}.bsl",m.uuid))};
+    fs::write(&candidate,new).unwrap();
+    m.candidate_sha256=sha256(new);
+    let mut row=json!({"objectName":m.object_name,"uuid":m.uuid,"parentUuid":cfg,
+        "parentSha256":config["Configuration.xml"],"descriptorSha256":selected[&descriptor],
+        "savedModuleSha256":selected[&body],"candidateModuleSha256":m.candidate_sha256});
+    let mut p=json!({"schemaVersion":1,"mode":"single","sourceRoot":source,"savedRoot":saved,
+        "output":{"directory":out,"changeId":m.change_id}});
+    if managed {
+        p["validationBaseCommit"]=json!("a".repeat(40));
+        row["savedFormSha256"]=json!(selected[&view]);
+        row["candidateFormSha256"]=json!(selected[&view]);
+    } else {
+        row["savedFileSha256"]=json!(selected[&body]);
+        p["configurationUuid"]=json!(cfg);
+        p["configurationSha256"]=json!(config["Configuration.xml"]);
+    }
+    p["members"]=json!([row]);
+    let path=dir.join("profile.json");
+    let data=serde_json::to_vec(&p).unwrap();
+    fs::write(&path,&data).unwrap();
+    m.profile_sha256=sha256(&data);
+    let reply=if managed {
+        forms::Reader::open(&["--managed-forms".into(),path.into_os_string(),
+            "--sha256".into(),m.profile_sha256.clone().into()]).unwrap()
+            .call("prepare_form_change",json!({"sourceRoot":source,"objectName":m.object_name,
+                "expectedUuid":m.uuid,"expectedParentUuid":cfg,
+                "expectedGoldModuleSha256":selected[&body],"expectedGoldFormSha256":selected[&view]})).unwrap()
+    }else{
+        resources::Reader::open(&["--resource-modules".into(),path.into_os_string(),
+            "--sha256".into(),m.profile_sha256.clone().into()]).unwrap()
+            .call("prepare_resource_module_change",json!({"sourceRoot":source,"objectName":m.object_name,
+                "uuid":m.uuid,"parentUuid":cfg,"configurationUuid":cfg,
+                "savedFileSha256":selected[&body],"savedModuleSha256":selected[&body],
+                "candidateModuleSha256":m.candidate_sha256})).unwrap()
+    };
+    m.fingerprint=reply["fingerprint"].as_str().unwrap().into();
+    m.bundle_sha256=reply["bundleSha256"].as_str().unwrap().into();
+    let scopes=preflight::scopes(&members,&selected,&selected,&config).unwrap();
+    let verify=|files:&mut Vec<File>|scopes[0].verify(&members[0],&root,files);
+    let mut guards=vec![];
+    assert_eq!(verify(&mut guards).unwrap(),new);
+    assert!(fs::write(&candidate,old).is_err());
+    drop(guards);
+    fs::write(&candidate,old).unwrap();
+    assert!(verify(&mut vec![]).is_err());
+    fs::write(&candidate,new).unwrap();
+    let extra=saved.join("unrelated.xml");
+    fs::write(&extra,b"x").unwrap();
+    assert!(verify(&mut vec![]).is_err());
+    fs::remove_file(extra).unwrap();
+    assert_eq!(verify(&mut vec![]).unwrap(),new);
+    fs::write(out.join(&members[0].change_id).join("source").join(&body),old).unwrap();
+    assert!(verify(&mut vec![]).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn extended_preflight_rechecks_a_sealed_web_service() {checked_package(false);}
+
+#[test]
+fn extended_preflight_rechecks_a_sealed_managed_form() {checked_package(true);}
+
+#[test]
 fn two_independent_packages_are_rechecked_before_combining() {
     let root = std::env::temp_dir().join(format!(
         "module-pair-{:032x}", windows::core::GUID::new().unwrap().to_u128()

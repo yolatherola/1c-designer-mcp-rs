@@ -1,9 +1,11 @@
-//! Prepare existing CommonModule and Document.ObjectModule bodies together.
+//! Prepare selected existing module bodies together. The extended preflight
+//! is read-only with respect to the platform, including after a restart.
 //! The installation selects the exact members. Only the selected Main files
 //! are read through Designer. Application requires a separate opt-in mode.
 //! Neither mode supports a repository.
 mod apply;
 mod applied;
+mod preflight;
 pub(crate) mod recovery;
 pub(crate) use applied::Applied;
 pub(crate) use apply::{APPLY, application_tool};
@@ -38,7 +40,7 @@ pub(crate) fn tool(name: &str) -> Option<Tool> {
                 "required":["changeId","fingerprint"],"properties":{"changeId":key,
                 "fingerprint":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}});
             schema["required"] = json!(["requestKey","modules"]);
-            "Prepare sealed common and document object modules after a fresh scoped Main read on an owned FileDB. No capture, application or automatic retry."
+            "Check sealed module packages against a scoped Main read on an owned FileDB. Prepare only changed bodies. No capture, application or automatic retry."
         }
         STATUS => "Check a recorded preparation or application by requestKey. No launch, repair or retry.",
         _ => return None,
@@ -107,13 +109,13 @@ fn parse_profile(value: &Value) -> Check<Vec<Member>> {
         }
     }
     let p: Profile = serde_json::from_value(profile).map_err(|_| PROFILE)?;
-    need(matches!(p.mode.as_str(), MODE | WRITE_MODE) && (1..=32).contains(&p.members.len()), PROFILE)?;
+    let extended = p.mode == preflight::MODE;
+    need((extended || matches!(p.mode.as_str(), MODE | WRITE_MODE))
+        && (1..=32).contains(&p.members.len()), PROFILE)?;
     let (mut names, mut ids, mut changes) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in &p.members {
         let (kind, name) = m.object_name.split_once('.').ok_or(PROFILE)?;
-        need(matches!(kind, "CommonModule" | "Document")
-            && (1..=128).contains(&name.chars().count())
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        need(preflight::valid_name(kind, name, extended)
             && names.insert(m.object_name.to_lowercase())
             && crate::profile::uuid(&m.uuid) && ids.insert(m.uuid.to_lowercase())
             && valid_key(&m.change_id) && changes.insert(m.change_id.clone())
@@ -166,7 +168,7 @@ impl Member {
         let (kind, name) = self.object_name.split_once('.').ok_or(PROFILE)?;
         let (component, stem, tool) = match kind {
             "CommonModule" => ("CommonModule", "Module", "prepare_change"),
-            "Document" => ("ObjectModule", "ObjectModule", "prepare_object_module_change"),
+            "Document" | "DataProcessor" | "Report" => ("ObjectModule", "ObjectModule", "prepare_object_module_change"),
             _ => return Err(PROFILE),
         };
         let base = format!("{kind}s/{name}");
@@ -226,6 +228,7 @@ impl Member {
 }
 
 struct Plan {
+    extended: Option<Vec<preflight::Scope>>,
     members: Vec<Member>,
     selection: Selection,
     request: Value,
@@ -244,26 +247,41 @@ impl Plan {
         let mut args = json!({"request_key":key,"source_domain":"MainConfiguration","targets":targets});
         let selection = metadata::select_modules(&args,&route.reader.fixture.seed.targets,&route.files)
             .map_err(|_|PROFILE)?;
+        let seed = &route.reader.fixture.seed;
+        let mode = &seed.install["moduleDeployment"]["mode"];
+        let extended = if mode == preflight::MODE {
+            Some(preflight::scopes(&members,&selection.files,&route.files,&seed.files)?)
+        } else {None};
         let mut expected = Pins::new();
-        for m in &members {
-            let paths = m.paths()?;
-            need(selection.files.contains_key(&paths.xml)
-                && selection.files.get(&paths.body).is_some_and(|h| h != &m.candidate_sha256)
-                && expected.insert(paths.body,m.candidate_sha256.clone()).is_none(), PROFILE)?;
+        for (i,m) in members.iter().enumerate() {
+            let body = if let Some(s) = &extended {
+                s[i].body.clone()
+            } else {
+                let paths = m.paths()?;
+                need(selection.files.contains_key(&paths.xml), PROFILE)?;
+                paths.body
+            };
+            need(selection.files.get(&body).is_some_and(|h| h != &m.candidate_sha256)
+                && expected.insert(body,m.candidate_sha256.clone()).is_none(), PROFILE)?;
         }
-        need(selection.files.len() == members.len()*2, PROFILE)?;
+        if extended.is_none() {need(selection.files.len() == members.len()*2, PROFILE)?;}
         args["modules"] = json!(references(&members));
         args["mode"] = route.reader.fixture.seed.install["moduleDeployment"]["mode"].clone();
-        Ok(Self { members, selection, request:route.request(&args), expected })
+        Ok(Self { members, selection, extended, request:route.request(&args), expected })
     }
 
     fn inputs(&self, fixture: &Fixture) -> Check<Inputs> {
         let root = fixture.root.join("module-packages");
         let mut guards = vec![directory(&fixture.root)?,directory(&root)?];
         let mut bodies = BTreeMap::new();
-        for member in &self.members {
-            let body = member.verify(&root,&self.selection.files,&mut guards)?;
-            bodies.insert(member.paths()?.body,body);
+        for (i,member) in self.members.iter().enumerate() {
+            let (path,body) = if let Some(s) = &self.extended {
+                (s[i].body.clone(),s[i].verify(member,&root,&mut guards)?)
+            } else {
+                (member.paths()?.body,member.verify(&root,&self.selection.files,&mut guards)?)
+            };
+            need(self.expected.get(&path)==Some(&sha256(&body))
+                && bodies.insert(path,body).is_none(),INPUT)?;
         }
         let names = self.members.iter().map(|m|m.change_id.as_str()).collect::<Vec<_>>();
         exact_children(&root, &names)?;
@@ -315,6 +333,12 @@ impl Plan {
         result["components"] = json!(components);
         result["captureObjects"] = json!(names);
         result["payload"] = json!(self.expected);
+        if let Some(scopes) = &self.extended {
+            result["verifiedMainFiles"] = json!(self.selection.files);
+            result["fixtureReferences"] = json!(scopes.iter().flat_map(|s|s.references.clone())
+                .collect::<Pins>());
+            result["preparationOnly"] = json!(true);
+        }
         result["fingerprint"] = json!(hash(&result)?);
         Ok(result)
     }
