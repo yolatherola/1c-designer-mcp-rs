@@ -5,6 +5,8 @@ mod modules;
 mod forms;
 #[path = "stdio/nested.rs"]
 mod nested;
+#[path = "stdio/descriptor.rs"]
+mod descriptor;
 #[path = "stdio/resources.rs"]
 mod resources;
 #[path = "stdio/templates.rs"]

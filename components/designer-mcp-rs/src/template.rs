@@ -4,6 +4,7 @@ pub(crate) mod capabilities;
 pub(crate) mod modules;
 pub(crate) mod forms;
 pub(crate) mod nested;
+pub(crate) mod descriptor;
 pub(crate) mod resources;
 mod output;
 mod xml;

@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Свойства объектов и состав подсистемы / Object properties and subsystem membership
+
+- Добавлены три команды подготовки и проверка пакета после потери ответа. В чистом клоне тесты работают с искусственными XML 2.11 и 2.20. Точечное чтение проверено отдельно на учебной FileDB 8.3.18.1208 x86. Загрузка пакета не выполняется.
+- Added three preparation tools and read-only bundle verification after a lost response. Clean checkout tests use synthetic XML 2.11 and 2.20. Scoped reads were checked separately on a training FileDB running 8.3.18.1208 x86. The tools do not import the candidate.
+
 ### Обновление учебной базы / Training database update
 
 - Добавлены `apply_nested_form_creation` и `finish_loaded_nested_form_creation`. Для проверки загрузки нужны две учебные базы 1С. Тесты разрешений и прерванной записи доступны в чистом клоне.

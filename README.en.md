@@ -74,6 +74,10 @@ Run `cargo test --release --locked --test stdio nested::` from the component dir
 
 A separate `--apply-nested-form-creation` profile runs on two closed training FileDBs with a disposable repository and 1C 8.3.18.1208 x86. It checks capture ownership, loads the four files and validates seven files before and after the database update. A planned load-only stop needs the verified receipt for a separate update. On lost replies, query `operation_status`. An unknown outcome blocks automatic retries. The access and journal tests in a clean clone use temporary files only.
 
+## Prepare object properties and subsystem membership
+
+Run `cargo test --release --locked --test stdio descriptor::` in the component directory. The offline tests cover resetting a catalog default form, assigning a secondary document form and adding three members to a subsystem. The [preparation profile](components/designer-mcp-rs/README.md) creates a local bundle without importing it. A separate training FileDB check used 8.3.18.1208 x86. Only synthetic XML 2.20 was tested for the 8.3.27.1859 x64 target.
+
 ## Check a report template offline
 
 Use the [self-contained test client](components/designer-mcp-rs/tests/stdio/templates.rs) to try a spreadsheet and a data composition schema. This command creates synthetic XML files, starts the server and checks the resulting plans.

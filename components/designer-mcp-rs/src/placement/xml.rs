@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 pub(super) mod content;
 pub(crate) mod nested;
+pub(crate) mod descriptor;
 
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const ROOT_FILES: [&str; 4] = [
