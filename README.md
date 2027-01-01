@@ -9,6 +9,7 @@
 | Задача | Команда MCP | Вход |
 |---|---|---|
 | Узнать возможности процесса | `designer_status` | Запуск без параметров |
+| Получить [список типов модулей и XML-макетов](components/designer-mcp-rs/README.md#как-узнать-какие-пакеты-поддерживает-сборка) | `prepared_capabilities` с `{}` | Запуск с `--require-runtime-sha256 <sha256>` |
 | Разобрать структуру формы | `inspect_form_layout` | Один Form.xml или Form.bin |
 | Найти обработчик кнопки | `inspect_form_layout` с `check_commands` | Form.xml и отдельно разрешённый Form/Module.bsl |
 | Сравнить обычную и управляемую формы | `compare_form_layout` | Пара Form.bin и Form.xml |

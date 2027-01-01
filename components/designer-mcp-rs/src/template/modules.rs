@@ -1,5 +1,6 @@
 //! Prepare existing BSL modules from two pinned local snapshots. No 1C session.
 use super::{Package, SIZE, hex, local, locked, output, pinned, uuid, valid_name, xml};
+use super::capabilities::{self, Family};
 use crate::{resource::{Check, need}, session::prepare::directory};
 use designer_mcp::sha256;
 use rmcp::model::{Tool, ToolAnnotations};
@@ -10,12 +11,12 @@ use std::{collections::BTreeSet, ffi::OsString, fs::File, path::PathBuf, sync::M
 const PROFILE: &str = "MODULE_PACKAGE_PROFILE";
 const ARGS: &str = "MODULE_PACKAGE_ARGUMENTS";
 const DRIFT: &str = "MODULE_PACKAGE_DRIFT";
-const COMMON: &str = "prepare_change";
-const COMMON_BATCH: &str = "prepare_module_batch";
-const OBJECT: &str = "prepare_object_module_change";
-const OBJECT_BATCH: &str = "prepare_object_module_batch";
-const BSL: &str = "prepare_bsl_module_change";
-const BSL_BATCH: &str = "prepare_bsl_module_batch";
+pub(super) const COMMON: &str = "prepare_change";
+pub(super) const COMMON_BATCH: &str = "prepare_module_batch";
+pub(super) const OBJECT: &str = "prepare_object_module_change";
+pub(super) const OBJECT_BATCH: &str = "prepare_object_module_batch";
+pub(super) const BSL: &str = "prepare_bsl_module_change";
+pub(super) const BSL_BATCH: &str = "prepare_bsl_module_batch";
 // The FileDB tool catalog already contributes the common module single.
 pub const ADDITIONAL: [&str; 5] = [COMMON_BATCH, OBJECT, OBJECT_BATCH, BSL, BSL_BATCH];
 
@@ -53,18 +54,10 @@ impl Member {
         need(valid_name(name) && uuid(&self.uuid) && self.saved_sha256 != self.candidate_sha256
             && [&self.descriptor_sha256, &self.saved_sha256, &self.candidate_sha256]
                 .iter().all(|v| hex(v, 64)), PROFILE)?;
-        let (kind, dir) = match (kind, component) {
-            ("CommonModule", "CommonModule") => ("CommonModule", "CommonModules"),
-            ("Document", "ManagerModule" | "ObjectModule") => ("Document", "Documents"),
-            ("Catalog", "ManagerModule" | "ObjectModule") => ("Catalog", "Catalogs"),
-            ("Report", "ObjectModule") => ("Report", "Reports"),
-            ("DataProcessor", "ObjectModule") => ("DataProcessor", "DataProcessors"),
-            ("InformationRegister", "RecordSetModule") => ("InformationRegister", "InformationRegisters"),
-            _ => return Err(PROFILE),
-        };
+        let spec = Family::find(component).ok_or(PROFILE)?;
+        let (kind, dir) = capabilities::owner(kind, spec.kinds).ok_or(PROFILE)?;
         let base = format!("{dir}/{name}");
-        let stem = if component == "CommonModule" { "Module" } else { component };
-        Ok(Target { kind, module: format!("{base}/Ext/{stem}.bsl"), base })
+        Ok(Target { kind, module: format!("{base}/Ext/{}",spec.file), base })
     }
 
     fn row(&self) -> Value {
@@ -78,7 +71,7 @@ pub struct Reader {
     pin: String,
     source: PathBuf,
     saved: PathBuf,
-    family: &'static str,
+    spec: &'static Family,
     component: String,
     batch: bool,
     items: Vec<(Member, Target)>,
@@ -96,15 +89,9 @@ impl Reader {
         need(hex(&pin, 64), PROFILE)?;
         let mut p: Profile = serde_json::from_slice(&pinned(&path, &pin, 65536)?).map_err(|_| PROFILE)?;
         let batch = p.mode == "batch";
-        need(p.schema_version == 1 && (1..=32).contains(&p.members.len())
+        need(p.schema_version == 1 && (1..=super::batch::MAX).contains(&p.members.len())
             && (batch || (p.mode == "single" && p.members.len() == 1)), PROFILE)?;
-        let family = match p.component.as_str() {
-            "CommonModule" => "common-module",
-            "ObjectModule" => "object-module",
-            "ManagerModule" => "manager-module",
-            "RecordSetModule" => "recordset-module",
-            _ => return Err(PROFILE),
-        };
+        let spec = Family::find(&p.component).ok_or(PROFILE)?;
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let mut items = Vec::new();
@@ -120,19 +107,12 @@ impl Reader {
         let saved = p.saved_root;
         need(source != saved, PROFILE)?;
         let out = output::Destination::for_roots(p.output, &source, &saved, review)?;
-        Ok(Self { path, pin, source, saved, family, component:p.component, batch, items,
+        Ok(Self { path, pin, source, saved, spec, component:p.component, batch, items,
             out, ready:Mutex::new(false) })
     }
 
     pub fn primary(&self) -> &'static str {
-        match (self.family, self.batch) {
-            ("common-module", false) => COMMON,
-            ("common-module", true) => COMMON_BATCH,
-            ("object-module", false) => OBJECT,
-            ("object-module", true) => OBJECT_BATCH,
-            (_, false) => BSL,
-            (_, true) => BSL_BATCH,
-        }
+        if self.batch { self.spec.batch } else { self.spec.single }
     }
 
     pub fn status(&self) -> Value {
@@ -141,7 +121,7 @@ impl Reader {
     }
 
     fn explicit(&self, name: &str) -> bool {
-        name == if self.batch { BSL_BATCH } else { BSL } && self.family != "common-module"
+        name == if self.batch { BSL_BATCH } else { BSL } && self.spec.name != "common-module"
     }
 
     pub fn tool(&self, name: &str) -> Option<Tool> {
@@ -152,7 +132,7 @@ impl Reader {
         let digest = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
         let mut props = json!({"sourceRoot":text});
         if self.batch {
-            props["members"] = json!({"type":"array","minItems":1,"maxItems":32,
+            props["members"] = json!({"type":"array","minItems":1,"maxItems":super::batch::MAX,
                 "items":{"type":"object","properties":{"objectName":text,"uuid":text,
                 "expectedGoldModuleSha256":digest},"additionalProperties":false,
                 "required":["objectName","uuid","expectedGoldModuleSha256"]}});
@@ -217,7 +197,7 @@ impl Reader {
                 let text = std::str::from_utf8(data).map_err(|_| DRIFT)?;
                 need(!text.contains('\0'), DRIFT)?;
             }
-            if self.family == "common-module" {
+            if self.spec.name == "common-module" {
                 let text = std::str::from_utf8(&body).map_err(|_| DRIFT)?;
                 need(!text.trim_matches('\u{feff}').trim().is_empty(), DRIFT)?;
             }
@@ -231,14 +211,14 @@ impl Reader {
 
     fn manifest(&self, packages: &[Package]) -> Check<(Value, Value)> {
         let (first, target) = &self.items[0];
-        let extended = matches!(self.family, "manager-module" | "recordset-module");
+        let extended = matches!(self.spec.name, "manager-module" | "recordset-module");
         let (version, kind, object) = if self.batch {
-            (if extended { 2 } else { 1 }, format!("{}-batch", self.family),
+            (if extended { 2 } else { 1 }, format!("{}-batch", self.spec.name),
                 format!("{}Batch.{}", self.component, self.out.change))
-        } else if self.family == "common-module" {
-            (1, self.family.to_owned(), first.object_name.clone())
+        } else if self.spec.name == "common-module" {
+            (1, self.spec.name.to_owned(), first.object_name.clone())
         } else {
-            (if extended { 4 } else { 3 }, format!("{}-{}", target.kind.to_ascii_lowercase(), self.family),
+            (if extended { 4 } else { 3 }, format!("{}-{}", target.kind.to_ascii_lowercase(), self.spec.name),
                 first.object_name.clone())
         };
         let header = if self.batch { format!("{kind}-v{version}") } else { format!("{kind}-bundle-v{version}") };
@@ -266,7 +246,7 @@ impl Reader {
             manifest["captureObjects"] = json!(names);
         }
         if extended {
-            manifest["moduleFamily"] = json!(self.family);
+            manifest["moduleFamily"] = json!(self.spec.name);
         }
         let reply = json!({"status":"prepared","kind":kind,"schemaVersion":version,
             "objectName":object,"sourceRoot":self.source,"changeId":self.out.change,
@@ -292,4 +272,33 @@ impl Reader {
         *ready = true;
         Ok(reply)
     }
+}
+
+#[test]
+fn advertised_components_resolve_only_existing_module_paths() {
+    let catalogue = capabilities::catalogue();
+    let reg = &catalogue["registry"];
+    let mut accepted = 0;
+    for (family, component) in [("common-module","CommonModule"),("object-module","ObjectModule"),
+        ("manager-module","ManagerModule"),("recordset-module","RecordSetModule")] {
+        let entry = &reg["families"][family];
+        assert_eq!(entry["profileComponent"],component);
+        for (kind, info) in reg["types"].as_object().unwrap() {
+            let member = Member {
+                object_name:format!("{kind}.Example"),
+                uuid:"11223344-5566-7788-99aa-bbccddeeff00".into(),
+                descriptor_sha256:"1".repeat(64), saved_sha256:"2".repeat(64),
+                candidate_sha256:"3".repeat(64),
+            };
+            let target = member.target(component);
+            assert_eq!(target.is_ok(),entry["types"].as_array().unwrap().iter().any(|k| k == kind));
+            if let Ok(target) = target {
+                let expected = entry["module"].as_str().unwrap()
+                    .replace("{directory}",info["directory"].as_str().unwrap()).replace("{name}","Example");
+                assert_eq!(target.module,expected);
+                accepted += 1;
+            }
+        }
+    }
+    assert_eq!(accepted,8);
 }

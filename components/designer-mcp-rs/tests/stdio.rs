@@ -537,13 +537,32 @@ fn pinned_runtime_reports_the_stdio_child_without_a_profile() {
     let mut c = Client::start(binary.server().args(["--require-runtime-sha256", sha]));
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 3);
     assert_eq!(tools[0]["name"], "designer_status");
     assert_eq!(tools[1]["name"], "runtime_identity");
+    assert_eq!(tools[2]["name"], "prepared_capabilities");
+    assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
     let status = c.call("designer_status", json!({}), false);
     let info = c.call("runtime_identity", json!({}), false);
     assert_eq!(info["scope"], "rust-server-executable");
+    let caps = c.call("prepared_capabilities",json!({}),false);
+    let registry = &caps["registry"];
+    assert_eq!(caps["sourceDomain"],"compiled-code");
+    assert_eq!(caps["permissionGranted"],false);
+    assert_eq!(caps["writeAuthorized"],false);
+    assert_eq!(info["preparedCapabilitiesMatch"],true);
+    assert_eq!(info["preparedCapabilitiesSha256"],caps["registrySha256"]);
+    assert_eq!(caps["registrySha256"],format!("{:x}",Sha256::digest(registry.to_string().as_bytes())));
+    assert_eq!(registry["families"].as_object().unwrap().len(),6);
+    assert_eq!(registry["families"]["manager-module"]["types"],json!(["Document","Catalog"]));
+    assert_eq!(registry["families"]["recordset-module"]["types"],json!(["InformationRegister"]));
+    assert_eq!(registry["families"]["xml-template"]["batchTool"],"prepare_template_batch_change");
+    assert!(registry["families"].get("managed-form").is_none());
+    for args in [json!({"force":true}),json!({"sourceRoot":"other"}),json!({"permissionGranted":true})] {
+        assert_eq!(c.call("prepared_capabilities",args,true)["code"],"PREPARED_CAPABILITIES_ARGUMENTS");
+    }
+    assert_eq!(c.call("prepared_capabilities",json!({}),false),caps);
     assert_eq!(info["process"]["processId"], c.child.id());
     assert_eq!(info["process"]["processId"], status["common_module_operations"]["process_id"]);
     assert_eq!(info["runtimeFingerprint"], sha);

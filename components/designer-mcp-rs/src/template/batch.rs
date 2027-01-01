@@ -53,14 +53,8 @@ impl<'a> Target<'a> {
                 base: format!("CommonTemplates/{name}"),
             });
         }
-        let (kind, dir) = match kind {
-            "Document" => ("Document", "Documents"),
-            "Catalog" => ("Catalog", "Catalogs"),
-            "Report" => ("Report", "Reports"),
-            "InformationRegister" => ("InformationRegister", "InformationRegisters"),
-            "DataProcessor" => ("DataProcessor", "DataProcessors"),
-            _ => return Err(PROFILE),
-        };
+        let (kind, dir) = super::capabilities::owner(kind, super::capabilities::TEMPLATES)
+            .ok_or(PROFILE)?;
         need(parts.next() == Some("Template"), PROFILE)?;
         let leaf = parts.next().filter(|s| valid_name(s)).ok_or(PROFILE)?;
         need(parts.next().is_none(), PROFILE)?;

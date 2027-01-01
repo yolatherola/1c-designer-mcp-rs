@@ -1,4 +1,5 @@
 //! Optional executable pin for the stdio server. No profile or client paths.
+use crate::template::capabilities::catalogue;
 use crate::{
     profile::{hex, local, single_file},
     resource::{Check, need},
@@ -32,6 +33,7 @@ pub(super) struct Identity {
     id: [u64; 2],
     hash: String,
     birth: String,
+    registry: String,
 }
 
 fn open(path: &Path) -> Check<File> {
@@ -89,20 +91,34 @@ impl Identity {
         let file = open(&path)?;
         let id = database_id(&file).map_err(|_| IMAGE)?;
         need(digest(&file)? == hash, DRIFT)?;
-        let result = Self { path, file, id, hash: hash.into(), birth: server_birth()? };
+        let registry = catalogue()["registrySha256"].as_str().ok_or(DRIFT)?.to_owned();
+        let result = Self { path, file, id, hash: hash.into(), birth: server_birth()?, registry };
         args.drain(..2);
         Ok(Some(result))
     }
 
-    pub(super) fn report(&self, args: &Value) -> Check<Value> {
-        need(args.as_object().is_some_and(|o| o.is_empty()), "RUNTIME_IDENTITY_ARGUMENTS")?;
+    fn checked_catalogue(&self) -> Check<Value> {
         let current = open(&self.path)?;
         need(std::env::current_exe().map_err(|_| IMAGE)? == self.path
             && database_id(&self.file).map_err(|_| IMAGE)? == self.id
             && database_id(&current).map_err(|_| IMAGE)? == self.id
             && server_birth()? == self.birth && digest(&current)? == self.hash, DRIFT)?;
+        let current = catalogue();
+        need(current["registrySha256"] == self.registry, "PREPARED_CAPABILITIES_DRIFT")?;
+        Ok(current)
+    }
+
+    pub(super) fn capabilities(&self, args: &Value) -> Check<Value> {
+        need(args.as_object().is_some_and(|o| o.is_empty()), "PREPARED_CAPABILITIES_ARGUMENTS")?;
+        self.checked_catalogue()
+    }
+
+    pub(super) fn report(&self, args: &Value) -> Check<Value> {
+        need(args.as_object().is_some_and(|o| o.is_empty()), "RUNTIME_IDENTITY_ARGUMENTS")?;
+        self.checked_catalogue()?;
         Ok(json!({
             "schemaVersion": 1, "scope":"rust-server-executable", "complete":true,
+            "preparedCapabilitiesSha256":self.registry, "preparedCapabilitiesMatch":true,
             "runtime":"rust", "process":{"processId":std::process::id(),
                 "startedUtc":utc(&self.birth)?, "creationFiletime":self.birth},
             "executable":{"sha256":self.hash, "version":crate::VERSION, "matchesPin":true,
@@ -143,9 +159,21 @@ mod tests {
         let path = std::env::current_exe().unwrap();
         let file = open(&path).unwrap();
         let id = database_id(&file).unwrap();
-        let mut value = Identity { path, file, id, birth:server_birth().unwrap(), hash:"1".repeat(64) };
+        let mut value = Identity { path, file, id, birth:server_birth().unwrap(), hash:"1".repeat(64),
+            registry:catalogue()["registrySha256"].as_str().unwrap().into() };
         assert_eq!(value.report(&json!({})), Err(DRIFT));
+        assert_eq!(value.capabilities(&json!({})), Err(DRIFT));
         value.id[0] ^= 1;
         assert_eq!(value.report(&json!({})), Err(DRIFT));
+    }
+
+    #[test]
+    fn a_changed_registry_refuses_both_calls() {
+        let path = std::env::current_exe().unwrap();
+        let file = open(&path).unwrap();
+        let value = Identity { path, id:database_id(&file).unwrap(), hash:digest(&file).unwrap(),
+            file, birth:server_birth().unwrap(), registry:"0".repeat(64) };
+        assert_eq!(value.report(&json!({})), Err("PREPARED_CAPABILITIES_DRIFT"));
+        assert_eq!(value.capabilities(&json!({})), Err("PREPARED_CAPABILITIES_DRIFT"));
     }
 }

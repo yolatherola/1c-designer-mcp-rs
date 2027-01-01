@@ -4,6 +4,8 @@
 
 A local [Model Context Protocol](https://modelcontextprotocol.io/) server written in Rust for developers working with 1C:Enterprise. It speaks JSON-RPC over standard input and output.
 
+To discover offline preparation support for existing modules and XML templates, start a separate copy of the server with `--require-runtime-sha256 <trusted-sha256>` first. Call `runtime_identity` and `prepared_capabilities` with `{}`. Compare `preparedCapabilitiesSha256` with `registrySha256`. The catalogue describes six compiled package families. Use `tools/list` for the current profile. Discovery requires no 1C installation and grants no permissions.
+
 ## Explore BSL context and XML templates offline
 
 With the corresponding profiles, `saved_search_symbols` and `saved_get_context` cover previously observed modules. For unsaved text, `live_get_editor_context` reports callers and callees within one editor snapshot. Ambiguous links stay unresolved. Configuration-wide indexing is still planned. Syntax checking requires an optional external analyzer.

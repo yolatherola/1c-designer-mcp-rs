@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Каталог подготовки пакетов / Package preparation catalogue
+
+С параметром `--require-runtime-sha256` доступна команда `prepared_capabilities`. Поддержанные типы берутся из правил подготовки существующих модулей и XML-макетов. Проверка не требует платформы 1С и не разрешает запись.
+
+Pinned builds expose `prepared_capabilities` and the matching catalogue digest in `runtime_identity`. Both calls recheck the executable. No live session or database is required.
+
 ### Сверка результата применения модулей / Module deployment recovery
 
 Команды `inspect_mixed_package_readback` и `reconcile_mixed_package_readback` проверяют завершённое применение модулей и восстанавливают недостающую запись индекса. Нужна отдельная учебная FileDB без хранилища. При неизвестном результате `databaseApplied` возвращает `null`.

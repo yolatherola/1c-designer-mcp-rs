@@ -19,6 +19,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 use profile::Profile;
+use template::capabilities;
 use editor::live::change as live_change;
 use repository::actions;
 use rmcp::{
@@ -94,6 +95,11 @@ struct Server {
 
 fn tool(name: &str) -> Option<Tool> {
     let (name, description, schema) = match name {
+        capabilities::TOOL => (
+            capabilities::TOOL,
+            "Read compiled rules for offline preparation of existing BSL modules and XML templates. No profile access, platform acceptance or permission.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
         runtime::TOOL => (
             runtime::TOOL,
             "Check the pinned Rust server executable and process. No profile, client path or permissions.",
@@ -161,9 +167,13 @@ impl Server {
                 .map_err(|_| json!({"code":"EDITOR_BUSY","automaticRetry":false}))?
                 .session_identity(&a);
         }
-        if name == runtime::TOOL {
+        if matches!(name, runtime::TOOL | capabilities::TOOL) {
             return self.identity.as_ref().ok_or("RUNTIME_IDENTITY_DISABLED")
-                .and_then(|identity| identity.report(&a))
+                .and_then(|identity| if name == capabilities::TOOL {
+                    identity.capabilities(&a)
+                } else {
+                    identity.report(&a)
+                })
                 .map_err(|code| json!({"code":code,"automaticRetry":false}));
         }
         if let Some(ReadProfile::LiveChange(session, _)) = &self.profile {
@@ -422,7 +432,7 @@ impl ServerHandler for Server {
             let editor = self.editor.as_ref()?.try_lock().ok()?;
             return editor.identity_enabled().then(editor::identity::tool);
         }
-        if name == runtime::TOOL {
+        if matches!(name, runtime::TOOL | capabilities::TOOL) {
             return self.identity.as_ref().and_then(|_| tool(name));
         }
         if let Some(ReadProfile::LiveChange(_, syntax)) = &self.profile {
@@ -528,7 +538,7 @@ impl ServerHandler for Server {
         Ok(ListToolsResult::with_all_items(
             [STATUS, READ, MODULE, CAPTURE]
                 .into_iter()
-                .chain([runtime::TOOL, editor::identity::TOOL])
+                .chain([runtime::TOOL, capabilities::TOOL, editor::identity::TOOL])
                 .chain(editor::TOOLS)
                 .chain(editor::live::TOOLS)
                 .chain([live_change::APPLY])

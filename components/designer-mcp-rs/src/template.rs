@@ -1,5 +1,6 @@
 //! Offline preparation of existing XML templates. No import or capture.
 mod batch;
+pub(crate) mod capabilities;
 pub(crate) mod modules;
 mod output;
 mod xml;
@@ -29,12 +30,12 @@ fn tool(name: &str, writes: bool) -> Option<Tool> {
     let (name, description, props) = match name {
         PREPARE => (PREPARE, "Freeze one pinned XML template in this process only. No database or repository access.",
             json!({"sourceRoot":text,"objectName":text,"expectedUuid":text,"expectedParentUuid":text,
-                "expectedTemplateType":{"type":"string","enum":["SpreadsheetDocument","DataCompositionSchema"]},
+                "expectedTemplateType":{"type":"string","enum":capabilities::CONTENT},
                 "expectedGoldTemplateSha256":digest})),
         BATCH => {
             let item = json!({"type":"object","additionalProperties":false,
                 "properties":{"objectName":text,"uuid":text,"parentUuid":text,
-                    "templateType":{"type":"string","enum":["SpreadsheetDocument","DataCompositionSchema"]},
+                    "templateType":{"type":"string","enum":capabilities::CONTENT},
                     "expectedGoldTemplateSha256":digest},
                 "required":["objectName","uuid","parentUuid","templateType","expectedGoldTemplateSha256"]});
             let description = if writes {
@@ -113,7 +114,7 @@ impl Profile {
         local(&self.saved_root)?;
         need(self.schema_version == 1 && self.source_root != self.saved_root
             && uuid(&self.uuid) && uuid(&self.parent_uuid) && self.uuid != self.parent_uuid
-            && matches!(self.template_type.as_str(), "SpreadsheetDocument" | "DataCompositionSchema")
+            && capabilities::CONTENT.contains(&self.template_type.as_str())
             && [&self.parent_sha256, &self.descriptor_sha256, &self.saved_sha256, &self.candidate_sha256]
                 .iter().all(|pin| hex(pin, 64))
             && self.saved_sha256 != self.candidate_sha256, PROFILE)
