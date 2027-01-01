@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Клиент локальных каналов / Local channel client
+
+В библиотеку Rust добавлен клиент `--assigned-stdio`. На Windows x64 проверены три назначения помощника, подмена разрешения, потеря ответа и отказ при занятом помощнике. Для этих тестов 1С не требуется. Запуск помощника редактора остаётся обязанностью владельца стенда.
+
+The new Rust client for `--assigned-stdio` checks one-time grants and process identities. Windows tests cover three handoffs, a wrong grant, a busy helper and a lost reply. The editor helper factory remains external.
+
 ### Проверка файла сервера / Server executable identity
 
 Добавлен параметр `--require-runtime-sha256` для запуска MCP с проверкой ожидаемой сборки. Команда `runtime_identity` в этом режиме повторно проверяет файл сервера. Для тестов достаточно Windows x64, установка 1С не требуется.

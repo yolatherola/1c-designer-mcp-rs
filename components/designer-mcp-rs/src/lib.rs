@@ -1,5 +1,8 @@
-//! Text operations shared by a future editor owner and its verification tests.
-//! No process access, persistent storage, dispatch or implicit Save.
+//! Text operations and the Windows client for assigned editor channels.
+//! Text operations remain independent of process access and persistence.
+#[cfg(windows)]
+pub mod assigned;
+
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 

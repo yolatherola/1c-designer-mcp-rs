@@ -154,6 +154,23 @@ impl Assignments {
 }
 
 #[cfg(test)]
+impl Assignments {
+    // Exercise the same compact grant, process-bound receipt and response
+    // parser as issue(), without creating an editor, lease or write request.
+    pub(crate) fn test_exchange(&mut self, pair: &mut (File, File), request: &Value) -> Check<()> {
+        let n = self.hosts.len() + 1;
+        send(&mut pair.1, json!({"index":n,"request":digest(request)?}))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let raw = receive(&mut pair.0, &self.owner, deadline)?;
+        let reply = response(&raw, request, &[self.broker,std::process::id()], &self.hosts)?;
+        let host = &reply["host"];
+        Process::open(number(&host["pid"])?,field(host,"birth")?,None)?.verify()?;
+        self.hosts.push(host.clone());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

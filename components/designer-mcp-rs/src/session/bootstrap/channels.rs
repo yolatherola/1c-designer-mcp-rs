@@ -169,6 +169,184 @@ impl Broker {
 }
 
 #[cfg(test)]
+mod assigned_client {
+    use super::*;
+    use designer_mcp::assigned::{self, Error, Pins};
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    const CASE: &str = "session::bootstrap::channels::assigned_client::";
+    const PARENT: &str = "MCP_TEST_ASSIGNED_PARENT";
+    const PROBE: &str = "MCP_TEST_ASSIGNED_PROBE";
+
+    fn child(name: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.env_clear().env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+            .env("TEMP",std::env::temp_dir()).env("TMP",std::env::temp_dir())
+            .env("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH","false").env("PATH","")
+            .args(["--exact",&format!("{CASE}{name}"),"--nocapture"])
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    fn request(n: usize) -> Value {
+        json!({"launch":"d".repeat(64),"lease":format!("{n:064x}"),"index":n,
+            "state":{"pid":u32::MAX,"birth":"e".repeat(16)},"previous":(n-1)*7})
+    }
+
+    // Child test binaries communicate only with their direct test parent.
+    #[test]
+    fn echo_child() {
+        let Ok(value) = std::env::var(PROBE) else { return };
+        let mut data = [0];
+        std::io::stdin().read_exact(&mut data).unwrap();
+        assert_eq!(data[0],value.parse::<u8>().unwrap());
+        std::io::stderr().write_all(&data).unwrap();
+    }
+
+    #[test]
+    fn channel_child() {
+        let Ok(birth) = std::env::var(PARENT) else { return };
+        let server = Broker::parse(&["--assigned-stdio".into(), birth.into()]).unwrap().unwrap();
+        let mut assignments = server.assignments().unwrap().unwrap();
+        let root = std::env::temp_dir().join(nonce().unwrap());
+        fs::create_dir(&root).unwrap();
+        let controller = super::super::intent(&"a".repeat(64),&"b".repeat(64),&"c".repeat(64)).unwrap();
+        let marker = root.join("rust-controller.json");
+        let digest = publish_signal(&marker, controller).unwrap();
+        println!("WORK {}",root.display());
+        std::io::stdout().flush().unwrap();
+        let (mut pairs, lease) = server.connect(&root, &digest).unwrap();
+        let mode = std::env::var("MCP_TEST_MODE").unwrap();
+        if mode == "lost" {
+            let digest = sha256(request(1).to_string().as_bytes());
+            // Close only our receipt reader. The grant remains readable.
+            let [(rx, mut tx), _, _] = pairs;
+            drop(rx);
+            writeln!(tx,"{}",json!({"index":1,"request":digest})).unwrap();
+            let mut release = [0];
+            std::io::stdin().read_exact(&mut release).unwrap();
+        } else if mode == "refuse" {
+            writeln!(pairs[0].1,"{}",json!({"index":1,"request":"1".repeat(64)})).unwrap();
+            let mut end = [0];
+            assert_eq!(pairs[0].0.read(&mut end).unwrap_or(0),0);
+        } else {
+            for (i,pair) in pairs.iter_mut().enumerate() {
+                assignments.test_exchange(pair,&request(i+1)).unwrap();
+                if mode == "busy" {
+                    let mut release = [0];
+                    std::io::stdin().read_exact(&mut release).unwrap();
+                    pair.1.write_all(&[1]).unwrap();
+                    let mut echo = [0];
+                    pair.0.read_exact(&mut echo).unwrap();
+                    assert_eq!(echo,[1]);
+                    break;
+                }
+                pair.1.write_all(&[i as u8+1]).unwrap();
+                let mut echo = [0];
+                pair.0.read_exact(&mut echo).unwrap();
+                assert_eq!(echo[0],i as u8+1);
+            }
+        }
+        drop(lease);
+        fs::remove_file(root.join("rust-channels.json")).unwrap();
+        fs::remove_file(marker).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    fn exercise(mode: &str) {
+        let mut cmd = child("channel_child");
+        cmd.env("MCP_TEST_MODE",mode);
+        let mut server = cmd.env(PARENT,assigned::broker_birth().unwrap())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut release = server.stdin.take().unwrap();
+        let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+        let root = PathBuf::from(lines.by_ref().map(|line| line.unwrap()).find_map(|line|
+            line.strip_prefix("WORK ").map(str::to_owned)).expect("server did not start"));
+        assert_eq!(root.parent(),Some(std::env::temp_dir().as_path()));
+        let path = root.join("rust-channels.json");
+        let until = Instant::now()+Duration::from_secs(10);
+        while !path.exists() {
+            assert!(server.try_wait().unwrap().is_none());
+            wait(until).unwrap();
+        }
+        let marker = bounded(&root.join("rust-controller.json"),4096).unwrap();
+        let signal = bounded(&path,4096).unwrap();
+        let mut client = assigned::Broker::connect(&server, Pins {
+            executable:&"a".repeat(64),installation:&"b".repeat(64),prepared:&"c".repeat(64)
+        },&marker,&signal).unwrap();
+        for n in 1..=3 {
+            let req = request(n).to_string();
+            let permit = json!({"index":n,"request":sha256(req.as_bytes())}).to_string();
+            let mut hold = None;
+            let sent = client.assign(&"d".repeat(64),req.as_bytes(),permit.as_bytes(),|input,output| {
+                assert_ne!(mode,"refuse");
+                if mode == "lost" {
+                    let mut host = child("echo_child").env(PROBE,"1").stdin(Stdio::piped())
+                        .stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+                    hold = host.stdin.take();
+                    return Ok(host);
+                }
+                child("echo_child").env(PROBE,n.to_string()).stdin(input).stderr(output)
+                    .stdout(Stdio::null()).spawn()
+            });
+            if mode == "refuse" {
+                assert_eq!(sent,Err(Error::Permit));
+                assert_eq!(client.replies_sent(),0);
+                assert!(client.helper().is_none());
+                break;
+            }
+            if mode == "lost" {
+                assert_eq!(sent,Err(Error::Unknown));
+                assert!(client.helper().is_some());
+                assert_eq!(client.replies_sent(),0);
+                assert_eq!(client.assign("",b"",b"",|_,_| unreachable!()),Err(Error::Order));
+                hold.unwrap().write_all(&[1]).unwrap();
+                release.write_all(&[1]).unwrap();
+            } else {
+                sent.unwrap();
+                if mode == "busy" {
+                    assert!(!client.helper_finished().unwrap());
+                    assert_eq!(client.assign("",b"",b"",|_,_| unreachable!()),Err(Error::Order));
+                    release.write_all(&[1]).unwrap();
+                }
+            }
+            let until = Instant::now()+Duration::from_secs(10);
+            while !client.helper_finished().unwrap() {
+                wait(until).unwrap();
+            }
+            if mode == "lost" || mode == "busy" { break; }
+            assert_eq!(client.replies_sent(),n);
+        }
+        assert_eq!(client.assign("",b"",b"",|_,_| unreachable!()),Err(Error::Order));
+        drop(client);
+        assert!(server.wait().unwrap().success());
+        drop(lines);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn three_assigned_pairs_across_five_processes() {
+        exercise("ok");
+    }
+
+    #[test]
+    fn wrong_grant_consumes_connection_without_starting_helper() {
+        exercise("refuse");
+    }
+
+    #[test]
+    fn cannot_skip_a_running_helper() {
+        exercise("busy");
+    }
+
+    #[test]
+    fn lost_receipt_retains_child_and_stops_replay() {
+        exercise("lost");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
