@@ -93,11 +93,59 @@ fn field<'a>(node: Node<'a,'a>, key: &str) -> Check<Node<'a,'a>> {
     Ok(child)
 }
 
+fn registered(obj: Node<'_, '_>, tag: &str, leaf: &str) -> Check<()> {
+    let mut found = false;
+    let folded = leaf.to_lowercase();
+    for n in field(obj,"ChildObjects")?.children().filter(|n| n.is_element() && n.tag_name().name() == tag) {
+        need(n.has_tag_name((MD,tag)), ID)?;
+        let value = text(n)?;
+        if value.trim().to_lowercase() == folded {
+            need(!found && value == leaf, ID)?;
+            found = true;
+        }
+    }
+    need(found, ID)
+}
+
+pub(super) fn registered_owner(raw: &[u8], id: &str, kind: &str, name: &str) -> Check<()> {
+    let doc = parse(raw)?;
+    let root = doc.root_element();
+    need(root.has_tag_name((MD,"MetaDataObject")) && root.attribute("version")==Some(super::resources::VERSION)
+        && root.children().filter(Node::is_element).count()==1, ID)?;
+    let obj = field(root,"Configuration")?;
+    let actual = text(field(field(obj,"Properties")?,"Name")?)?;
+    need(super::valid_name(actual) && obj.attribute("uuid")==Some(id), ID)?;
+    registered(obj,kind,name)
+}
+
+enum Address {
+    Managed,
+    Ordinary,
+    Service,
+}
+
 pub(super) fn managed(parent: &[u8], descriptor: &[u8], owner: (&str, Option<&str>, &str),
     form: (&str, &str)) -> Check<String> {
+    addressed(parent,descriptor,owner,form,Address::Managed)
+}
+
+pub(super) fn resource(parent: &[u8], descriptor: &[u8], owner: (&str, Option<&str>, &str),
+    child: (&str,&str), service: bool) -> Check<()> {
+    need(!service || owner.1.is_none(),ID)?;
+    let mode = if service { Address::Service } else { Address::Ordinary };
+    let v = addressed(parent,descriptor,owner,child,mode)?;
+    need(v==super::resources::VERSION,ID)
+}
+
+fn addressed(parent: &[u8], descriptor: &[u8], owner: (&str, Option<&str>, &str),
+    form: (&str, &str), mode: Address) -> Check<String> {
     let (kind, name, parent_id) = owner;
     let (leaf, id) = form;
-    let tag = if name.is_none() { "CommonForm" } else { "Form" };
+    let tag = match mode {
+        Address::Service => "WebService",
+        _ if name.is_none() => "CommonForm",
+        _ => "Form",
+    };
     let parent = parse(parent)?;
     let desc = parse(descriptor)?;
     let version = parent.root_element().attribute("version").ok_or(ID)?;
@@ -112,19 +160,14 @@ pub(super) fn managed(parent: &[u8], descriptor: &[u8], owner: (&str, Option<&st
         need(obj.attribute("uuid") == Some(uuid) && super::valid_name(actual)
             && expected.is_none_or(|v| v == actual), ID)?;
         if key == tag {
-            need(text(field(props,"FormType")?)? == "Managed", ID)?;
-        } else {
-            let mut found = false;
-            let folded = leaf.to_lowercase();
-            for n in field(obj,"ChildObjects")?.children().filter(|n| n.is_element() && n.tag_name().name() == tag) {
-                need(n.has_tag_name((MD,tag)), ID)?;
-                let value = text(n)?;
-                if value.trim().to_lowercase() == folded {
-                    need(!found && value == leaf, ID)?;
-                    found = true;
-                }
+            match mode {
+                Address::Service => need(!props.children().any(|n|n.is_element()
+                    && n.tag_name().name()=="FormType"),ID)?,
+                Address::Ordinary => need(text(field(props,"FormType")?)? == "Ordinary", ID)?,
+                Address::Managed => need(text(field(props,"FormType")?)? == "Managed", ID)?,
             }
-            need(found, ID)?;
+        } else {
+            registered(obj,tag,leaf)?;
         }
     }
     Ok(version.to_owned())

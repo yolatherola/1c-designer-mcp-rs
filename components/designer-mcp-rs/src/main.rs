@@ -44,6 +44,7 @@ enum ReadProfile {
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
     Forms(Box<template::forms::Reader>),
+    Resources(Box<template::resources::Reader>),
     Placement(Box<placement::Reader>),
     Head(Box<repository::head::Reader>),
     Repository(Box<repository::Reader>),
@@ -61,6 +62,7 @@ impl ReadProfile {
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
             Self::Forms(reader) => reader.primary(),
+            Self::Resources(reader) => reader.primary(),
             Self::Placement(_) => placement::PLAN,
             Self::Head(_) => repository::head::READ,
             Self::Clients(_) => platform::RESOLVE,
@@ -80,6 +82,7 @@ impl ReadProfile {
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
             Self::Forms(_) => Err("FORM_PACKAGE_SCOPE"),
+            Self::Resources(_) => Err("RESOURCE_PACKAGE_SCOPE"),
             Self::Placement(_) => Err("PLACEMENT_SCOPE"),
             Self::Head(_) => Err("HEAD_SCOPE"),
             Self::Clients(_) => Err("CLIENT_ARGUMENTS"),
@@ -201,6 +204,9 @@ impl Server {
             if name != STATUS {
                 return reader.call(name, a);
             }
+        }
+        if let Some(ReadProfile::Resources(reader)) = &self.profile && name != STATUS {
+            return reader.call(name, a).map_err(|code| json!({"code":code,"automaticRetry":false}));
         }
         if let Some(ReadProfile::Forms(reader)) = &self.profile && name != STATUS {
             return reader.call(name, a).map_err(|code| json!({"code":code,"automaticRetry":false}));
@@ -329,6 +335,9 @@ impl Server {
             }
             if let Some(ReadProfile::Layout(reader)) = &self.profile {
                 status["form_layout"] = reader.status();
+            }
+            if let Some(ReadProfile::Resources(reader)) = &self.profile {
+                status["resourcePackage"] = reader.status();
             }
             if let Some(ReadProfile::Forms(reader)) = &self.profile {
                 status["formPackage"] = reader.status();
@@ -468,6 +477,9 @@ impl ServerHandler for Server {
             }
             return placement::tool(name);
         }
+        if let Some(ReadProfile::Resources(reader)) = &self.profile && name != STATUS {
+            return reader.tool(name);
+        }
         if let Some(ReadProfile::Forms(reader)) = &self.profile && name != STATUS {
             return reader.tool(name);
         }
@@ -560,6 +572,7 @@ impl ServerHandler for Server {
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
                 .chain(template::forms::TOOLS)
+                .chain(template::resources::TOOLS)
                 .chain(placement::TOOLS)
                 .chain(repository::head::TOOLS)
                 .chain([placement::VERIFY, placement::PREPARE, placement::COMMIT])
@@ -714,6 +727,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(ReadProfile::Template(Box::new(template::Reader::open(&args)?))),
                 None,
             )
+        } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
+            (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--managed-forms" || s == "--review-managed-forms") {
             (Some(ReadProfile::Forms(Box::new(template::forms::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--bsl-modules" || s == "--review-bsl-modules") {

@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Модули обычных форм и веб-сервисов / Ordinary form and web service modules
+
+Добавлены локальная подготовка и отдельная проверка от 1 до 32 модулей. Для обычных форм проверяется побайтовая обратимость подстановки. Поддержка ограничена XML 2.11 и конкретной раскладкой Form.bin. Тесты из клона используют искусственные данные, проверка загрузки требует отдельного стенда.
+
+Prepare and verify mixed batches of existing modules without changing descriptors. The ordinary form writer checks byte-for-byte reversibility. Synthetic tests run without 1C. Platform acceptance needs a separate fixture.
+
 ### Локальные пакеты управляемых форм / Local managed form bundles
 
 Добавлены подготовка и повторная проверка от 1 до 32 существующих управляемых форм. Поддерживаются XML 2.11 и 2.20 по отдельности. Родители служат для сверки и не входят в пакет.

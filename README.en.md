@@ -4,7 +4,9 @@
 
 A local [Model Context Protocol](https://modelcontextprotocol.io/) server written in Rust for developers working with 1C:Enterprise. It speaks JSON-RPC over standard input and output.
 
-To discover offline preparation support for existing modules, managed forms and XML templates, start a separate copy of the server with `--require-runtime-sha256 <trusted-sha256>` first. Call `runtime_identity` and `prepared_capabilities` with `{}`. Compare `preparedCapabilitiesSha256` with `registrySha256`. The catalogue describes eight compiled package families. Use `tools/list` for the current profile. Discovery requires no 1C installation and grants no permissions.
+To discover offline preparation support for existing modules, managed forms and XML templates, start a separate copy of the server with `--require-runtime-sha256 <trusted-sha256>` first. Call `runtime_identity` and `prepared_capabilities` with `{}`. Compare `preparedCapabilitiesSha256` with `registrySha256`. The catalogue describes eleven compiled package families. Use `tools/list` for the current profile. Discovery requires no 1C installation and grants no permissions.
+
+Use `--resource-modules <profile.json> --sha256 <profile-sha256>` for existing ordinary forms and web services. Call `prepare_resource_module_change` or `prepare_resource_module_batch` for up to 32 modules. Only XML 2.11 and a specific two-stream Form.bin layout are supported. Verify the body files with `--review-resource-modules`. A clean clone can run synthetic tests. Checking live platform compatibility requires an independent test database.
 
 Use `--managed-forms <profile.json> --sha256 <profile-sha256>` with two pinned local snapshots to prepare an existing managed form or a batch of up to 32. The tools `prepare_form_change` and `prepare_form_batch_change` include only the descriptor, form XML and module for each member. Parents are checked separately. Switch to `--review-managed-forms` for read-only verification. Neither mode accesses 1C or confirms a live baseline.
 

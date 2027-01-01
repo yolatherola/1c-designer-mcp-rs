@@ -3,6 +3,8 @@
 mod modules;
 #[path = "stdio/forms.rs"]
 mod forms;
+#[path = "stdio/resources.rs"]
+mod resources;
 #[path = "stdio/templates.rs"]
 mod templates;
 #[path = "stdio/template_batch.rs"]
@@ -556,7 +558,10 @@ fn pinned_runtime_reports_the_stdio_child_without_a_profile() {
     assert_eq!(info["preparedCapabilitiesMatch"],true);
     assert_eq!(info["preparedCapabilitiesSha256"],caps["registrySha256"]);
     assert_eq!(caps["registrySha256"],format!("{:x}",Sha256::digest(registry.to_string().as_bytes())));
-    assert_eq!(registry["families"].as_object().unwrap().len(),8);
+    assert_eq!(registry["families"].as_object().unwrap().len(),11);
+    assert_eq!(registry["families"]["ordinary-form-module"]["types"],json!(["Document","DataProcessor","Report"]));
+    assert_eq!(registry["families"]["common-ordinary-form-module"]["module"],"{directory}/{name}/Ext/Form.bin");
+    assert_eq!(registry["families"]["web-service-module"]["batchTool"],"prepare_resource_module_batch");
     assert_eq!(registry["families"]["manager-module"]["types"],json!(["Document","Catalog"]));
     assert_eq!(registry["families"]["recordset-module"]["types"],json!(["InformationRegister"]));
     assert_eq!(registry["families"]["xml-template"]["batchTool"],"prepare_template_batch_change");

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 pub(crate) const TOOL: &str = "prepared_capabilities";
 pub(super) const FORMS: &[&str] = &["Document","Catalog","DataProcessor","Report"];
+pub(super) const ORDINARY: &[&str] = &["Document","DataProcessor","Report"];
 pub(super) const CONTENT: [&str; 2] = ["SpreadsheetDocument", "DataCompositionSchema"];
 pub(super) const TEMPLATES: &[&str] = &[
     "Document", "Catalog", "Report", "InformationRegister", "DataProcessor",
@@ -18,6 +19,7 @@ const DIRECTORIES: &[(&str, &str)] = &[
     ("InformationRegister", "InformationRegisters"),
     ("CommonTemplate", "CommonTemplates"),
     ("CommonForm", "CommonForms"),
+    ("WebService", "WebServices"),
 ];
 
 pub(super) fn owner(kind: &str, allowed: &[&str]) -> Option<(&'static str, &'static str)> {
@@ -93,6 +95,19 @@ fn registry() -> Value {
             "descriptor":format!("{base}.xml"), "module":format!("{base}/Ext/Form/Module.bsl"),
             "form":format!("{base}/Ext/Form.xml"), "singleTool":super::forms::TOOLS[0],
             "batchTool":super::forms::TOOLS[1], "batchMaximum":MAX,
+        });
+    }
+    for (name,kinds,base,file) in [
+        ("ordinary-form-module",ORDINARY,"{directory}/{name}/Forms/{form}","Form.bin"),
+        ("common-ordinary-form-module",&["CommonForm"][..],"{directory}/{name}","Form.bin"),
+        ("web-service-module",&["WebService"][..],"{directory}/{name}","Module.bsl"),
+    ] {
+        families[name] = json!({
+            "types":kinds, "component":file, "versions":[super::resources::VERSION],
+            "descriptor":format!("{base}.xml"), "module":format!("{base}/Ext/{file}"),
+            "source":"{uuid}.bsl", "singleTool":super::resources::TOOLS[0],
+            "batchTool":super::resources::TOOLS[1], "batchMaximum":MAX,
+            "format":if file=="Form.bin" {"format15-final-module-v1"} else {"utf8-bsl"},
         });
     }
     json!({"schemaVersion":1,"scope":"rust-offline-existing-packages",
