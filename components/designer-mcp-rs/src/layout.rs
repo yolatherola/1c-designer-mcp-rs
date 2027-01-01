@@ -45,7 +45,9 @@ fn schema(name: &str) -> Option<Value> {
     let sha = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     let (mut props, required) = match name {
         INSPECT => (
-            json!({"source_path":path,"kind":{"type":"string","enum":["ordinary","managed"]},"expected_sha256":sha}),
+            json!({"source_path":path,"kind":{"type":"string","enum":["ordinary","managed"]},
+                "expected_sha256":sha,"check_commands":{"type":"boolean","const":true},
+                "expected_module_sha256":sha}),
             json!(["source_path", "kind", "expected_sha256"]),
         ),
         COMPARE | PREVIEW => (
@@ -80,7 +82,7 @@ fn tool(name: &str) -> Option<Tool> {
     let (name, desc) = match name {
         INSPECT => (
             INSPECT,
-            "Inspect a pinned local Form.xml or Form.bin. Unknown properties remain unknown. No rendering, scripts or database access.",
+            "Inspect a pinned Form.xml or Form.bin. For managed forms check_commands optionally resolves form commands and a pinned companion BSL module. No code execution or database access.",
         ),
         COMPARE => (
             COMPARE,
@@ -107,6 +109,8 @@ fn tool(name: &str) -> Option<Tool> {
 struct Grant {
     path: PathBuf,
     sha256: String,
+    #[serde(rename = "moduleSha256")]
+    module: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +123,7 @@ pub struct Reader {
     manifest: PathBuf,
     pin: String,
     files: BTreeMap<PathBuf, String>,
+    modules: BTreeMap<PathBuf, String>,
     output: Option<preview::Directory>,
 }
 fn suffix(path: &Path) -> Check<String> {
@@ -145,7 +150,7 @@ fn validate(name: &str, args: &Value) -> Check<(usize, usize)> {
             "kind" => {
                 kind(args)?;
             }
-            "nocache" => need(v == true, BAD)?,
+            "nocache" | "check_commands" => need(v == true, BAD)?,
             _ if k.ends_with("_path") => need(
                 v.as_str()
                     .is_some_and(|s| (1..=1200).contains(&s.chars().count())),
@@ -153,6 +158,9 @@ fn validate(name: &str, args: &Value) -> Check<(usize, usize)> {
             )?,
             _ => need(v.as_str().is_some_and(|s| hex(s, 64)), BAD)?,
         }
+    }
+    if args.get("check_commands").is_some() || args.get("expected_module_sha256").is_some() {
+        need(name == INSPECT && args["kind"] == "managed" && args["check_commands"] == true, BAD)?;
     }
     Ok((
         args["offset"].as_u64().unwrap_or(0) as usize,
@@ -188,8 +196,14 @@ impl Reader {
             .map_err(|_| "FORM_PROFILE")?;
         need((1..=512).contains(&data.files.len()), "FORM_PROFILE")?;
         let mut files = BTreeMap::new();
+        let mut modules = BTreeMap::new();
         for g in data.files {
             local(&g.path)?;
+            if let Some(pin) = g.module {
+                need(g.path.file_name().is_some_and(|s| s == "Form.xml")
+                    && hex(&pin, 64), "FORM_MODULE_PROFILE")?;
+                modules.insert(g.path.clone(), pin);
+            }
             need(
                 g.path != manifest
                     && matches!(suffix(&g.path)?.as_str(), "bin" | "xml" | "json")
@@ -202,6 +216,7 @@ impl Reader {
             manifest,
             pin,
             files,
+            modules,
             output: data.output.map(preview::Directory::open).transpose()?,
         })
     }
@@ -218,12 +233,44 @@ impl Reader {
         need(sha256(&data) == hash, DRIFT)?;
         Ok(data)
     }
+    // The owner grants a single conventional sibling, never a caller-supplied path.
+    fn module(&self, form: &Path, requested: Option<&str>) -> Check<Option<Vec<u8>>> {
+        match (self.modules.get(form), requested) {
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err("FORM_MODULE_SCOPE"),
+            (Some(_), None) => Err("FORM_MODULE_PIN_REQUIRED"),
+            (Some(pin), Some(hash)) => {
+                need(hash == pin, "FORM_MODULE_DRIFT")?;
+                let path = form.with_file_name("Form").join("Module.bsl");
+                pinned(&path, pin, 4 * 1024 * 1024)
+                    .map(Some)
+                    .map_err(|e| match e {
+                        "PROFILE_DRIFT" => "FORM_MODULE_DRIFT",
+                        "PROFILE_SIZE" => "FORM_MODULE_SIZE_REJECTED",
+                        _ => "FORM_MODULE_UNAVAILABLE",
+                    })
+            }
+        }
+    }
     fn execute(&self, name: &str, a: &Value) -> Check<Value> {
         let (offset, count) = validate(name, a)?;
         let check = || pinned(&self.manifest, &self.pin, 1048576).map_err(|_| DRIFT);
         check()?;
         if name == PREVIEW {
             return preview::render(self, a);
+        }
+        if name == INSPECT && a["check_commands"] == true {
+            let path = Path::new(a["source_path"].as_str().ok_or(BAD)?);
+            let hash = a["expected_sha256"].as_str().ok_or(BAD)?;
+            let module_pin = a["expected_module_sha256"].as_str();
+            let xml = self.source(path, "xml", hash)?;
+            let module = self.module(path, module_pin)?;
+            let mut report = managed::commands(&xml, module.as_deref())?;
+            self.module(path, module_pin)?;
+            self.source(path, "xml", hash)?;
+            check()?;
+            page(&mut report, "controls", offset, count)?;
+            return Ok(report);
         }
         let mut inputs = Vec::new();
         let mut read = |path: &str, pin: &str, ext: &'static str| -> Check<Vec<u8>> {

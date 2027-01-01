@@ -10,6 +10,7 @@
 |---|---|---|
 | Узнать возможности процесса | `designer_status` | Запуск без параметров |
 | Разобрать структуру формы | `inspect_form_layout` | Один Form.xml или Form.bin |
+| Найти обработчик кнопки | `inspect_form_layout` с `check_commands` | Form.xml и отдельно разрешённый Form/Module.bsl |
 | Сравнить обычную и управляемую формы | `compare_form_layout` | Пара Form.bin и Form.xml |
 | Построить локальную HTML-схему | `render_form_preview` | Та же пара и разрешённый каталог вывода |
 | Подготовить изменение макета отчёта | `prepare_template_change` и `prepare_report_template_deployment` | Две локальные версии XML и профиль с контрольными суммами |

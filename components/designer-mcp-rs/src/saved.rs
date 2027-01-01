@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, ffi::OsString, sync::Mutex};
 mod index;
 mod refresh;
 pub(crate) use index::incoming;
+pub(crate) use index::form_methods;
 #[cfg(test)]
 mod tests;
 

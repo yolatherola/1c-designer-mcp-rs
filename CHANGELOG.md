@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка команд управляемой формы / Managed form command inspection
+
+Для `inspect_form_layout` доступен параметр `check_commands`. Сервер связывает кнопку с командой, действием и объявлением процедуры в отдельно разрешённом модуле. На Windows проверку можно запустить без 1С. Для модуля нужны `moduleSha256` в профиле и `expected_module_sha256` в запросе. Проверка файлов не подтверждает работу с открытой формой 8.3.27.1859 x64.
+
+The optional managed-form check distinguishes missing or ambiguous commands, missing actions and unavailable BSL from a missing procedure. It uses separately pinned files and never executes the module.
+
 ### Проверка состава до старта / Pre-launch scope verification
 
 `--plan-assigned-bootstrap` за один вызов проверяет набор из 13 модулей и возвращает состав вместе с контрольной суммой допуска. Клиент на Windows сверяет ответ через `assigned::Preflight::verify`. Тесты работают из чистого клона. Для проверки реальной установки требуется подготовленная учебная база 8.3.18.1208 x86. Работа с открытым редактором 8.3.27.1859 x64 пока не подтверждена.

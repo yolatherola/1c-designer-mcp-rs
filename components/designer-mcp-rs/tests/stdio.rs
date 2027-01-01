@@ -120,6 +120,74 @@ impl Client {
     }
 }
 
+#[test]
+fn managed_command_inspection_pins_both_sources_and_rejects_cross_form_access() {
+    let dir = env::temp_dir().join(format!("commands-{:032x}", windows::core::GUID::new().unwrap().to_u128()));
+    fs::create_dir(&dir).unwrap();
+    let form = dir.join("Form.xml");
+    let other = dir.join("other.xml");
+    let manifest = dir.join("files.json");
+    let companion = dir.join("Form");
+    fs::create_dir(&companion).unwrap();
+    let module = companion.join("Module.bsl");
+    let xml = br#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+        <ChildItems><Button name="Run"><CommandName>Form.Command.Run</CommandName></Button>
+        <Button name="Stop"><CommandName>Form.Command.Stop</CommandName></Button></ChildItems>
+        <Commands><Command name="Run"><Action>Go</Action></Command></Commands></Form>"#;
+    let code = b"&AtClient\nProcedure Go(Command)\nEndProcedure\n";
+    for path in [&form, &other] {
+        fs::write(path, xml).unwrap();
+    }
+    fs::write(&module, code).unwrap();
+    let assets = json!({"files":[{"path":form,"sha256":hash(xml),"moduleSha256":hash(code)},
+        {"path":other,"sha256":hash(xml)}]}).to_string();
+    fs::write(&manifest,&assets).unwrap();
+    let mut c = Client::start(command().arg("--form-layout").arg(&manifest)
+        .arg("--sha256").arg(hash(assets.as_bytes())));
+    let inspect = "inspect_form_layout";
+    let mut a = json!({"source_path":form,"expected_sha256":hash(xml),"kind":"managed","count":1});
+    let plain = c.call(inspect,a.clone(),false);
+    assert!(plain.get("commandCheck").is_none());
+    assert!(plain["controls"][0].get("commandBinding").is_none());
+    a["check_commands"] = json!(true);
+    assert_eq!(c.call(inspect,a.clone(),true)["code"],"FORM_MODULE_PIN_REQUIRED");
+    a["source_path"] = json!(other);
+    let no_module = c.call(inspect,a.clone(),false);
+    assert_eq!(no_module["controls"][0]["commandBinding"]["status"],"module_not_supplied");
+    a["expected_module_sha256"] = json!(hash(code));
+    assert_eq!(c.call(inspect,a.clone(),true)["code"],"FORM_MODULE_SCOPE");
+    a["source_path"] = json!(form);
+    let first = c.call(inspect,a.clone(),false);
+    assert_eq!(first["commandCheck"]["moduleSha256"],hash(code));
+    assert_eq!(first["commandCheck"]["writeAuthorized"],false);
+    assert_eq!(first["commandCheck"]["liveEditorVerified"],false);
+    assert_eq!(first["controls"][0]["commandBinding"]["status"],"procedure_found");
+    assert_eq!(first["paging"]["nextOffset"],1);
+    a["offset"] = json!(1);
+    let last = c.call(inspect,a.clone(),false);
+    assert_eq!(last["controls"][0]["commandBinding"]["status"],"missing_command");
+    for (field, value) in [("module_path",json!(module)), ("kind",json!("ordinary")),
+        ("check_commands",json!(false)),("expected_module_sha256",json!("bad"))] {
+        let mut bad = a.clone();
+        bad[field] = value;
+        assert_eq!(c.call(inspect,bad,true)["code"],"FORM_LAYOUT_ARGUMENTS_OR_SOURCE_REJECTED");
+    }
+    fs::write(&module,b"// edited").unwrap();
+    assert_eq!(c.call(inspect,a.clone(),true)["code"],"FORM_MODULE_DRIFT");
+    fs::write(&module,code).unwrap();
+    fs::write(&form,b"<Form/>").unwrap();
+    assert_eq!(c.call(inspect,a.clone(),true)["code"],"FORM_SOURCE_DRIFT");
+    fs::write(&form,xml).unwrap();
+    fs::remove_file(&module).unwrap();
+    assert_eq!(c.call(inspect,a,true)["code"],"FORM_MODULE_UNAVAILABLE");
+    c.finish();
+    for path in [form,other,manifest] {
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(companion).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
 const READ: &str = "read_applied_common_module";
 const MODULE: &str = "read_applied_module";
 

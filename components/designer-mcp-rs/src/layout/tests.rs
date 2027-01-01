@@ -6,6 +6,80 @@ fn xml(items: &str) -> Vec<u8> {
     )
     .into_bytes()
 }
+fn inspect_link(target: &str, commands: &str, module: Option<&str>) -> Check<Value> {
+    let source = format!(r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+        <ChildItems><Button name="Пуск" id="1">{target}</Button></ChildItems>
+        <Commands>{commands}</Commands></Form>"#);
+    managed::commands(source.as_bytes(), module.map(str::as_bytes))
+        .map(|report| report["controls"][0]["commandBinding"].clone())
+}
+
+const TARGET: &str = "<CommandName>Form.Command.Проверка</CommandName>";
+const ACTION: &str = r#"<Command name="проверка" id="1"><Action>ВыполнитьТест</Action></Command>"#;
+
+#[test]
+fn command_status_is_distinct_from_control_events_and_standard_actions() {
+    let status = |reference: &str, commands: &str| inspect_link(reference, commands, None).unwrap()["status"].clone();
+    assert_eq!(status(TARGET, ACTION), "module_not_supplied");
+    assert_eq!(status(TARGET, ""), "missing_command");
+    assert_eq!(status(TARGET, r#"<Command name="Проверка"/>"#), "missing_action");
+    assert_eq!(status(TARGET, &format!("{ACTION}{ACTION}")), "ambiguous_command");
+    assert_eq!(status(TARGET, &ACTION.replace("ВыполнитьТест","Модуль.Метод")), "unsupported_action");
+    assert_eq!(status("<CommandName>Form.StandardCommand.Save</CommandName>", ""), "outside_form_commands");
+    assert_eq!(status("<Events><Event name=\"Click\">DoIt</Event></Events>", ""), "no_command");
+    assert_eq!(status("<CommandName>Form.Command.</CommandName>", ""), "unsupported_reference");
+    for invalid in [format!("{TARGET}{TARGET}"), TARGET.replace("<CommandName>",
+        "<CommandName xmlns=\"urn:not-a-command\">")] {
+        assert_eq!(inspect_link(&invalid, ACTION, None), Err("FORM_COMMAND_PROPERTY"));
+    }
+    for invalid in ["<Action/>", "<Action xmlns=\"urn:other\">Other</Action>"] {
+        assert_eq!(inspect_link(TARGET, &ACTION.replace("</Command>", &format!("{invalid}</Command>")), None),
+            Err("FORM_COMMAND_PROPERTY"));
+    }
+}
+
+#[test]
+fn lexical_action_does_not_expose_module_source_or_guess_missing_methods() {
+    let link = |text: &str| inspect_link(TARGET, ACTION, Some(text)).unwrap();
+    let client = "\u{feff}&НаКлиенте // entry\r\nПроцедура ВЫПОЛНИТЬтест(Команда)\r\n    Сообщить(\"private body\");\r\nКонецПроцедуры";
+    assert_eq!(link(client), json!({"status":"procedure_found","execution":"client",
+        "startLine":2,"endLine":4,"action":"ВыполнитьТест"}));
+    assert_eq!(link(&client.replace("НаКлиенте","AtServerNoContext"))["status"],"server_only_procedure");
+    assert_eq!(link("Function ВыполнитьТест()\nEndFunction")["status"], "function_instead_of_procedure");
+    assert_eq!(link(&format!("{client}\nProcedure Выполнитьтест(Command)\nEndProcedure"))["status"],
+        "ambiguous_handler");
+    for absent in ["","// Процедура ВыполнитьТест(Команда)", "X = \"Procedure ВыполнитьТест(Command)\";"] {
+        assert_eq!(link(absent)["status"], "handler_not_found");
+    }
+    for unknown in ["Процедура ВыполнитьТест(Команда)", "Procedure Other()\nEndFunction",
+        "Процедура ВыполнитьТест(", "Async Procedure ВыполнитьТест()\nEndProcedure",
+        "#If Server Then\n#EndIf", "X = \"bad", "A\0B"] {
+        assert_eq!(link(unknown)["status"], "module_unverified");
+    }
+}
+
+#[test]
+fn nested_command_checks_use_each_pinned_revision() {
+    let bsl = b"&AtClient\nProcedure Go(Command)\nEndProcedure";
+    let edited = b"&AtClient\nProcedure Other(Command)\nEndProcedure";
+    for version in ["2.11", "2.20"] {
+        // Synthetic inputs with explicit version tags, not exports from either runtime.
+        let source = format!(r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="{version}">
+            <AutoCommandBar name="Actions" id="-1"><ChildItems>
+              <Button name="Run" id="1"><CommandName>Form.Command.Run</CommandName></Button>
+            </ChildItems></AutoCommandBar>
+            <Commands><Command name="Run"><Action>Go</Action></Command></Commands></Form>"#);
+        let first = managed::commands(source.as_bytes(),Some(bsl)).unwrap();
+        let second = managed::commands(source.as_bytes(),Some(edited)).unwrap();
+        assert_eq!(first["sha256"],second["sha256"]);
+        assert_ne!(first["commandCheck"]["moduleSha256"],second["commandCheck"]["moduleSha256"]);
+        assert_eq!(first["controls"][1]["commandBinding"]["status"],"procedure_found");
+        assert_eq!(second["controls"][1]["commandBinding"]["status"],"handler_not_found");
+        let foreign = source.replace("<ChildItems>", "<ChildItems xmlns=\"urn:foreign\">");
+        assert_eq!(managed::commands(foreign.as_bytes(),Some(bsl)),Err("FORM_BUTTON_NAMESPACE"));
+    }
+}
+
 fn ordinary_bytes(form: &str, module: &str) -> Vec<u8> {
     const END: u32 = 0x7fff_ffff;
     let name = |s: &str| {

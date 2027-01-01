@@ -1,6 +1,7 @@
 //! Only explicit XML children contribute controls. Missing properties stay null.
 use super::*;
 use roxmltree::{Document, Node, ParsingOptions};
+mod bindings;
 const NS: &str = "http://v8.1c.ru/8.3/xcf/logform";
 pub(super) const PROPS: [&str; 19] = [
     "Visible",
@@ -56,10 +57,13 @@ fn children(node: Element<'_>, root: bool) -> Vec<Element<'_>> {
     items
 }
 pub(super) fn inspect(data: &[u8]) -> Check<Value> {
-    parse(data, false)
+    parse(data, false, None)
 }
 pub(super) fn preview(data: &[u8]) -> Check<Value> {
-    parse(data, true)
+    parse(data, true, None)
+}
+pub(super) fn commands(data: &[u8], module: Option<&[u8]>) -> Check<Value> {
+    parse(data, false, Some(bindings::Bindings::new(module)))
 }
 fn elements<'a>(node: Element<'a>, key: &str) -> impl Iterator<Item = Element<'a>> {
     child(node, key)
@@ -89,7 +93,7 @@ fn appearance(item: Element<'_>) -> Value {
         .collect::<Vec<_>>();
     json!({"selected":selected,"filters":filters,"properties":properties})
 }
-fn parse(data: &[u8], details: bool) -> Check<Value> {
+fn parse(data: &[u8], details: bool, mut links: Option<bindings::Bindings>) -> Check<Value> {
     let xml = utf8(data).map_err(|_| BAD)?;
     let upper = xml.to_ascii_uppercase();
     need(
@@ -124,6 +128,9 @@ fn parse(data: &[u8], details: bool) -> Check<Value> {
         );
     }
     let mut controls: Vec<Value> = Vec::new();
+    if let Some(index) = &mut links {
+        index.collect(root)?;
+    }
     let mut commands = BTreeMap::new();
     if details {
         for node in elements(root, "Commands").filter(|n| n.tag_name().name() == "Command") {
@@ -182,6 +189,11 @@ fn parse(data: &[u8], details: bool) -> Check<Value> {
             row["commandCaption"] = json!(command);
             row["choiceCaptions"] = json!(choices);
         }
+        if let Some(index) = &links {
+            if tag == "Button" {
+                row["commandBinding"] = index.button(n)?;
+            }
+        }
         budget = budget
             .checked_sub(serde_json::to_vec(&row).map_err(|_| BAD)?.len())
             .ok_or(LIMIT)?;
@@ -204,6 +216,9 @@ fn parse(data: &[u8], details: bool) -> Check<Value> {
         "limits":"Explicit XML only; omitted properties/defaults, generated commands, BSL changes and user settings are unknown."
     });
     report["controls"] = Value::Array(controls);
+    if let Some(index) = links {
+        report["commandCheck"] = index.summary();
+    }
     report["pages"] = Value::Array(pages);
     if details {
         let mut rules = Vec::new();

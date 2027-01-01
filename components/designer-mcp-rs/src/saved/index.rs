@@ -281,6 +281,65 @@ pub(super) fn parse(text: &str) -> Check<Module> {
     let callers = incoming::Callers::index(&mut methods, site_budget != 0);
     Ok(Module { methods, callers, sites_complete: site_budget != 0 })
 }
+// Narrow view for a pinned companion module. Do not copy bodies, default
+// argument values, directive text or call sites into the XML report.
+pub(crate) fn form_methods(text: &str) -> Check<BTreeMap<String, Value>> {
+    let bad = "FORM_MODULE_INCOMPLETE";
+    need(!text.contains('\0'), bad)?;
+    let module = parse(text)?;
+    let mut quoted = false;
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let masked = mask(line, &mut quoted);
+        let token = masked.trim_start();
+        let lower = word(token).0.to_lowercase();
+        match lower.as_str() {
+            "процедура" | "procedure" | "функция" | "function" => starts.push(n + 1),
+            "конецпроцедуры" | "endprocedure" => ends.push((n + 1, true)),
+            "конецфункции" | "endfunction" => ends.push((n + 1, false)),
+            // A declaration the lexical index may skip is not proof of absence.
+            "асинх" | "async" => return Err(bad),
+            _ if token.starts_with('#') => {
+                let directive = word(token[1..].trim_start()).0.to_lowercase();
+                need(matches!(directive.as_str(), "область" | "конецобласти" | "region" | "endregion"), bad)?;
+            }
+            _ => {}
+        }
+    }
+    need(!quoted && starts.len() == module.methods.len() && starts.len() == ends.len(), bad)?;
+    let mut result = BTreeMap::new();
+    for (i, m) in module.methods.into_iter().enumerate() {
+        let procedure = matches!(m.kind.to_lowercase().as_str(), "процедура" | "procedure");
+        need(starts[i] == m.start && ends[i] == (m.end, procedure) && m.start < m.end, bad)?;
+        let mut contexts = BTreeSet::new();
+        for d in &m.directives {
+            let name = d.split("//").next().unwrap_or("").trim().to_lowercase();
+            contexts.insert(match name.as_str() {
+                "&наклиенте" | "&atclient" => "client",
+                "&насервере" | "&atserver" | "&насерверебезконтекста" | "&atservernocontext" => "server",
+                "&наклиентенасерверебезконтекста" | "&atclientatservernocontext" => "client_and_server",
+                _ => "unknown",
+            });
+        }
+        let context = match contexts.len() {
+            0 => "unspecified",
+            1 => contexts.first().copied().unwrap_or("unknown"),
+            _ => "unknown",
+        };
+        let status = match (procedure, context) {
+            (false, _) => "function_instead_of_procedure",
+            (_, "server") => "server_only_procedure",
+            _ => "procedure_found",
+        };
+        let row = json!({"status":status,"execution":context,"startLine":m.start,"endLine":m.end});
+        result.entry(m.name.to_lowercase())
+            .and_modify(|v| *v = json!({"status":"ambiguous_handler"}))
+            .or_insert(row);
+    }
+    Ok(result)
+}
+
 fn symbol(r: &Observation, m: &Method, scope: &Value, t: f64) -> Value {
     json!({"target":r.target(),"source_sha256":r.digest,"revision":r.revision,"scope":scope,
  "cache_epoch":1,"stale":r.stale(t),"name":m.name,"kind":m.kind,"parameters":m.parameters,
