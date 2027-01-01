@@ -36,6 +36,7 @@ fn applied_descriptor_never_searches_for_an_id_in_other_fields() {
 #[test]
 fn module_reader_does_not_accept_scope_or_location_from_request() {
     let s = Server {
+        identity: None,
         profile: None,
         editor: None,
         unknown: AtomicBool::new(false),
@@ -62,6 +63,7 @@ fn module_reader_does_not_accept_scope_or_location_from_request() {
 #[test]
 fn unknown_close_prevents_second_dispatch() {
     let s = Server {
+        identity: None,
         profile: None,
         editor: None,
         unknown: AtomicBool::new(false),

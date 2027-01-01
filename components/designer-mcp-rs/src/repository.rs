@@ -22,6 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 fn capture_requires_startup_authority_and_only_accepts_a_target() {
     use crate::{CAPTURE, STATUS, Server, ServerHandler};
     let s = Server {
+        identity: None,
         profile: None,
         editor: None,
         unknown: false.into(),

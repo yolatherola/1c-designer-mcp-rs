@@ -2,6 +2,12 @@
 
 ## 2027-01-01
 
+### Проверка файла сервера / Server executable identity
+
+Добавлен параметр `--require-runtime-sha256` для запуска MCP с проверкой ожидаемой сборки. Команда `runtime_identity` в этом режиме повторно проверяет файл сервера. Для тестов достаточно Windows x64, установка 1С не требуется.
+
+Use the optional stdio prefix `--require-runtime-sha256` to check a trusted server digest before opening a profile. The read-only `runtime_identity` tool rechecks the executable and identifies the process. The tests run on Windows x64 without 1C.
+
 ### Контекст после обновления / Context after a group update
 
 В `--saved-modules` добавлен профиль `--applied-modules`. Он проверяет результат применения и актуальные тексты перед чтением или поиском. На учебной FileDB 8.3.18 x86 проверены оба источника для 13 модулей. Тесты аргументов и привязки квитанции работают без 1С.

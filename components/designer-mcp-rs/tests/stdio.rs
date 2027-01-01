@@ -20,7 +20,10 @@ fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 fn command() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_designer-mcp"));
+    isolated_command(PathBuf::from(env!("CARGO_BIN_EXE_designer-mcp")))
+}
+fn isolated_command(path: PathBuf) -> Command {
+    let mut cmd = Command::new(path);
     cmd.env_clear()
         .env("SystemRoot", env::var_os("SystemRoot").unwrap())
         .env("PATH", "")
@@ -397,6 +400,88 @@ fn offline_owned_exit() {
     let wrong = review(&"0".repeat(64));
     assert!(!wrong.status.success() && wrong.stdout.is_empty());
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("LOG_HEAD"));
+}
+
+// Cargo may hard-link its output. Install a distinct, single-link file
+// exactly as a client would, and retain the original digest independently.
+struct InstalledServer {
+    dir: PathBuf,
+    sha: String,
+}
+
+impl InstalledServer {
+    fn new() -> Self {
+        let dir = env::temp_dir().join(format!("runtime-{:032x}",
+            windows::core::GUID::new().unwrap().to_u128()));
+        fs::create_dir(&dir).unwrap();
+        let data = fs::read(env!("CARGO_BIN_EXE_designer-mcp")).unwrap();
+        let sha = hash(&data);
+        File::create_new(dir.join("designer-mcp.exe")).unwrap().write_all(&data).unwrap();
+        Self { dir, sha }
+    }
+
+    fn server(&self) -> Command {
+        isolated_command(self.dir.join("designer-mcp.exe"))
+    }
+}
+
+impl Drop for InstalledServer {
+    fn drop(&mut self) {
+        fs::remove_file(self.dir.join("designer-mcp.exe")).unwrap();
+        fs::remove_dir(&self.dir).unwrap();
+    }
+}
+
+#[test]
+fn runtime_rejects_an_aliased_image() {
+    let binary = InstalledServer::new();
+    let alias = binary.dir.join("alias.exe");
+    fs::hard_link(binary.dir.join("designer-mcp.exe"), &alias).unwrap();
+    let out = binary.server().args(["--require-runtime-sha256", &binary.sha]).output().unwrap();
+    fs::remove_file(alias).unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("RUNTIME_IMAGE_UNAVAILABLE"));
+}
+
+#[test]
+fn pinned_runtime_reports_the_stdio_child_without_a_profile() {
+    let binary = InstalledServer::new();
+    let sha = binary.sha.as_str();
+    let mut c = Client::start(binary.server().args(["--require-runtime-sha256", sha]));
+    let list = c.rpc("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "designer_status");
+    assert_eq!(tools[1]["name"], "runtime_identity");
+    assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+    let status = c.call("designer_status", json!({}), false);
+    let info = c.call("runtime_identity", json!({}), false);
+    assert_eq!(info["scope"], "rust-server-executable");
+    assert_eq!(info["process"]["processId"], c.child.id());
+    assert_eq!(info["process"]["processId"], status["common_module_operations"]["process_id"]);
+    assert_eq!(info["runtimeFingerprint"], sha);
+    assert_eq!(info["executable"]["sha256"], sha);
+    assert_eq!(info["executable"]["matchesPin"], true);
+    assert_eq!(info["writeAuthorized"], false);
+    assert_eq!(info["automaticRetry"], false);
+    assert_eq!(info["complete"], true);
+    for args in [json!({"pid":c.child.id()}), json!({"path":"other"}), json!({"force":true})] {
+        assert_eq!(c.call("runtime_identity", args, true)["code"], "RUNTIME_IDENTITY_ARGUMENTS");
+    }
+    assert_eq!(c.call("runtime_identity", json!({}), false), info);
+    assert_eq!(c.call("designer_status", json!({}), false), status);
+    c.finish();
+}
+
+#[test]
+fn wrong_image_is_refused_before_any_profile() {
+    let binary = InstalledServer::new();
+    for profile in ["--owned-editor", "--saved-modules", "--repository-change", "--prepared-change"] {
+        let out = binary.server().args(["--require-runtime-sha256", &"1".repeat(64), profile])
+            .output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("RUNTIME_IMAGE_DRIFT"));
+    }
 }
 
 #[test]

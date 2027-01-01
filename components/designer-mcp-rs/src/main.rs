@@ -11,6 +11,7 @@ mod platform;
 mod profile;
 mod repository;
 mod resource;
+mod runtime;
 mod saved;
 mod session;
 mod storage;
@@ -82,6 +83,7 @@ impl ReadProfile {
     }
 }
 struct Server {
+    identity: Option<runtime::Identity>,
     profile: Option<ReadProfile>,
     editor: Option<std::sync::Mutex<editor::Editor>>,
     unknown: AtomicBool,
@@ -89,6 +91,11 @@ struct Server {
 
 fn tool(name: &str) -> Option<Tool> {
     let (name, description, schema) = match name {
+        runtime::TOOL => (
+            runtime::TOOL,
+            "Check the pinned Rust server executable and process. No profile, client path or permissions.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
         STATUS => (
             STATUS,
             "Report this local server's capabilities without opening a database.",
@@ -145,6 +152,11 @@ impl Server {
     }
 
     fn call(&self, name: &str, a: Value) -> Result<Value, Value> {
+        if name == runtime::TOOL {
+            return self.identity.as_ref().ok_or("RUNTIME_IDENTITY_DISABLED")
+                .and_then(|identity| identity.report(&a))
+                .map_err(|code| json!({"code":code,"automaticRetry":false}));
+        }
         if let Some(ReadProfile::LiveChange(session, _)) = &self.profile {
             if name != STATUS {
                 return session.try_lock().map_err(|_| json!({"code":"EDITOR_BUSY"}))?.call(name, a);
@@ -391,6 +403,9 @@ impl ServerHandler for Server {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
+        if name == runtime::TOOL {
+            return self.identity.as_ref().and_then(|_| tool(name));
+        }
         if let Some(ReadProfile::LiveChange(_, syntax)) = &self.profile {
             if name != STATUS {
                 return live_change::tool(name, *syntax);
@@ -486,6 +501,7 @@ impl ServerHandler for Server {
         Ok(ListToolsResult::with_all_items(
             [STATUS, READ, MODULE, CAPTURE]
                 .into_iter()
+                .chain([runtime::TOOL])
                 .chain(editor::TOOLS)
                 .chain(editor::live::TOOLS)
                 .chain([live_change::APPLY])
@@ -601,6 +617,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{report}");
         return Ok(());
     }
+    let mut args = args;
+    let identity = runtime::Identity::take(&mut args)?;
     let mut supervisor = None;
     let (profile, editor) = if args.first().is_some_and(|s| s == "--live-change") {
         let session = live_change::Session::open(&args)?;
@@ -674,6 +692,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let server = Server {
+        identity,
         profile,
         editor,
         unknown: AtomicBool::new(false),
