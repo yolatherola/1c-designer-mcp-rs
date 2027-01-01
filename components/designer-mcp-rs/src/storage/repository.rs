@@ -3,6 +3,7 @@ use super::*;
 use crate::{profile::uuid, repository::Target};
 type Id = [u8; 16];
 pub(crate) mod history;
+pub(crate) mod catalog;
 
 fn key(text: &str) -> Check<Id> {
     need(uuid(text), "REPOSITORY_UUID")?;

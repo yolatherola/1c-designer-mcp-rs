@@ -290,7 +290,7 @@ fn version<R: Read + Seek>(s: &mut Source<R>, max: u64, actor: &str, comment_has
 
 // Observation derives the last number from the index. Placement always supplies
 // an independent expectation and must also prove the author and comment.
-fn version_records<R: Read + Seek>(
+pub(super) fn version_records<R: Read + Seek>(
     s: &mut Source<R>,
     expected: Option<(u64, &str, &str, Option<&str>)>,
 ) -> Check<(u64, String)> {

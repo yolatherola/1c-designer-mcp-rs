@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Обновление учебной базы / Training database update
+
+- Добавлены `apply_nested_form_creation` и `finish_loaded_nested_form_creation`. Для проверки загрузки нужны две учебные базы 1С. Тесты разрешений и прерванной записи доступны в чистом клоне.
+- The new lab profile verifies the saved and applied form independently. A verified load-only receipt allows an update without a second import. A partial journal blocks further writes.
+
 ### Новая форма справочника / New catalog form
 
 - Добавлены локальный план, подготовка и повторная проверка четырёх файлов основной формы существующего справочника. В тестах из чистого клона используются искусственные XML. Проверка загрузки требует отдельной базы 1С.

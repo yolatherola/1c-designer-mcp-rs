@@ -11,7 +11,9 @@ pub const PLAN:&str="plan_change";
 const PREPARE:&str="prepare_nested_form_creation";
 const STATUS:&str="nested_form_creation_status";
 // PLAN already belongs to the shared plan_change slot in the tool catalogue.
-pub const TOOLS:[&str;2]=[PREPARE,STATUS];
+mod apply;
+mod native;
+pub const TOOLS:[&str;4]=[PREPARE,STATUS,apply::APPLY,apply::FINISH];
 const PROFILE:&str="NESTED_PROFILE";
 const ARGS:&str="NESTED_ARGUMENTS";
 const DRIFT:&str="NESTED_SOURCE_DRIFT";
@@ -60,6 +62,7 @@ pub struct Reader {
     input:Input,
     out:output::Destination,
     busy:Mutex<()>,
+    application:Option<apply::Authority>,
 }
 
 struct Candidate {
@@ -127,15 +130,17 @@ impl Reader {
         need(p.schema_version==1,PROFILE)?;
         p.input.validate()?;
         let out=output::Destination::for_roots(p.output,&p.input.source_root,&p.input.saved_root,review)?;
-        Ok(Self{path,pin,input:p.input,out,busy:Mutex::new(())})
+        Ok(Self{path,pin,input:p.input,out,busy:Mutex::new(()),application:None})
     }
 
     pub fn status(&self)->Value {
+        if let Some(grant)=&self.application {return grant.status();}
         json!({"offline":true,"reviewOnly":self.out.review,"configurationWrites":0,
             "writeAuthorized":false,"captureAuthorized":false,"automaticRetry":false})
     }
 
     pub fn tool(&self,name:&str)->Option<Tool>{
+        if let Some(grant)=&self.application {return grant.tool(name);}
         let id=json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
         let hash=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
         let (key,help,props)=match name {
@@ -277,6 +282,7 @@ impl Reader {
     }
 
     pub fn call(&self,name:&str,args:Value)->Result<Value,Value>{
+        if let Some(grant)=&self.application {return grant.call(self,name,args);}
         self.execute(name,args).map_err(|code|json!({"code":code,
             "state":if code==UNKNOWN {"NeedsReview"} else {"Failed"},"automaticRetry":false,
             "writeAuthorized":false,"captureAuthorized":false,"configurationWrites":0}))

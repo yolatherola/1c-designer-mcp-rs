@@ -744,6 +744,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
             (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--apply-nested-form-creation") {
+            (Some(ReadProfile::Nested(Box::new(template::nested::Reader::application(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--nested-form-creation" || s == "--review-nested-form-creation") {
             (Some(ReadProfile::Nested(Box::new(template::nested::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--managed-forms" || s == "--review-managed-forms") {

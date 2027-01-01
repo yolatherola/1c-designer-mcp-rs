@@ -72,6 +72,8 @@ The [Rust client](components/designer-mcp-rs/examples/inspect_form.rs) creates a
 
 Run `cargo test --release --locked --test stdio nested::` from the component directory on Windows. The [example](components/designer-mcp-rs/tests/stdio/nested.rs) creates synthetic XML 2.11 and 2.20 fixtures without 1C. With `--nested-form-creation`, call `plan_change` and `prepare_nested_form_creation` to build four files against a pinned saved parent. Reopen with `--review-nested-form-creation` and call `nested_form_creation_status` to verify the result. The profile does not validate Git history or contact 1C. Testing imports requires a separate training database.
 
+A separate `--apply-nested-form-creation` profile runs on two closed training FileDBs with a disposable repository and 1C 8.3.18.1208 x86. It checks capture ownership, loads the four files and validates seven files before and after the database update. A planned load-only stop needs the verified receipt for a separate update. On lost replies, query `operation_status`. An unknown outcome blocks automatic retries. The access and journal tests in a clean clone use temporary files only.
+
 ## Check a report template offline
 
 Use the [self-contained test client](components/designer-mcp-rs/tests/stdio/templates.rs) to try a spreadsheet and a data composition schema. This command creates synthetic XML files, starts the server and checks the resulting plans.
