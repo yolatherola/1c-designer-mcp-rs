@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="534" viewBox="0 0 1120 534" role="img" aria-labelledby="title summary">
+  <title id="title">Задачи разработчика 1С</title>
+  <desc id="summary">Четыре примера работы с исходниками и три направления для отдельного учебного стенда.</desc>
+  <rect width="1120" height="534" rx="24" fill="#112239"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <g fill="#ffdb58" font-size="24" font-weight="700">
+      <text x="30" y="43">По исходникам · без запуска 1С</text>
+      <text x="30" y="379">На учебном стенде · экспериментальные возможности</text>
+    </g>
+    <g transform="translate(26 64)">
+      <rect width="526" height="124" rx="15" fill="#f8faff"/>
+      <rect x="20" y="21" width="64" height="64" rx="17" fill="#ffdc56"/>
+      <g transform="translate(33 36)" fill="none" stroke="#513b0f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m13 8-9 9 9 9m15-18 9 9-9 9M24 3l-8 29"/></g>
+      <text x="104" y="39" font-size="28" font-weight="700" fill="#10223b">Код 1С · BSL</text>
+      <text x="104" y="74" font-size="24" fill="#314560">Найти в модуле обработчик<tspan x="104" dy="30">кнопки «Печать».</tspan></text>
+    </g>
+    <g transform="translate(568 64)">
+      <rect width="526" height="124" rx="15" fill="#f8faff"/>
+      <rect x="20" y="21" width="64" height="64" rx="17" fill="#acf0d8"/>
+      <g transform="translate(33 36)" fill="none" stroke="#106453" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="32" height="28" rx="4"/><path d="M3 12h32M3 21h32M14 12v19"/></g>
+      <text x="104" y="39" font-size="28" font-weight="700" fill="#10223b">Метаданные</text>
+      <text x="104" y="74" font-size="24" fill="#314560">Добавить табличную часть<tspan x="104" dy="30">в документ «Заказ».</tspan></text>
+    </g>
+    <g transform="translate(26 203)">
+      <rect width="526" height="124" rx="15" fill="#f8faff"/>
+      <rect x="20" y="21" width="64" height="64" rx="17" fill="#bddaff"/>
+      <g transform="translate(33 36)" fill="none" stroke="#254d93" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="34" height="28" rx="4"/><path d="M2 11h34M9 18h4m6 0h10M9 24h4m6 0h10"/></g>
+      <text x="104" y="39" font-size="28" font-weight="700" fill="#10223b">Управляемые формы</text>
+      <text x="104" y="74" font-size="24" fill="#314560">Создать форму справочника<tspan x="104" dy="30">или изменить поля в готовой.</tspan></text>
+    </g>
+    <g transform="translate(568 203)">
+      <rect width="526" height="124" rx="15" fill="#f8faff"/>
+      <rect x="20" y="21" width="64" height="64" rx="17" fill="#e0d4ff"/>
+      <g transform="translate(33 36)" fill="none" stroke="#643eb0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v28h33M11 23v-6m9 6V7m9 16V12" stroke-width="4"/></g>
+      <text x="104" y="39" font-size="28" font-weight="700" fill="#10223b">Отчёты и макеты</text>
+      <text x="104" y="74" font-size="24" fill="#314560">Проверить изменения макета<tspan x="104" dy="30">или схемы компоновки данных.</tspan></text>
+    </g>
+    <g transform="translate(31 406)">
+      <g fill="none" stroke="#7eeace" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 24l2-7L20 2l6 6-15 15-8 1zM16 6l6 6m-5 13h10"/></g>
+      <text x="41" y="24" font-size="26" font-weight="700" fill="#fff">Редактор BSL</text>
+      <text x="0" y="63" font-size="23" fill="#dae6f6">Прочитать и изменить<tspan x="0" dy="30">несохранённый код.</tspan></text>
+    </g>
+    <g transform="translate(393 406)">
+      <g fill="none" stroke="#7eeace" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3h10M12 3v8L4 23q-1 3 2 3h18q3 0 2-3l-8-12V3M9 16h12"/></g>
+      <text x="41" y="24" font-size="26" font-weight="700" fill="#fff">Тесты в 1С</text>
+      <text x="0" y="63" font-size="23" fill="#dae6f6">Проверить права, подписки<tspan x="0" dy="30">и регламентные задания.</tspan></text>
+    </g>
+    <g transform="translate(755 406)">
+      <g fill="none" stroke="#7eeace" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="5" r="3.5"/><circle cx="7" cy="24" r="3.5"/><circle cx="23" cy="6" r="3.5"/><path d="M7 9v11m16-10q0 7-8 7H7"/></g>
+      <text x="41" y="24" font-size="26" font-weight="700" fill="#fff">Хранилище</text>
+      <text x="0" y="63" font-size="23" fill="#dae6f6">Захватить объект, поместить<tspan x="0" dy="30">и получить новую версию.</tspan></text>
+    </g>
+  </g>
+</svg>

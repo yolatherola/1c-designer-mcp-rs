@@ -25,7 +25,7 @@
 | [Подготовить существующие управляемые формы](components/designer-mcp-rs/README.md#как-подготовить-существующие-управляемые-формы) | `prepare_form_change` или `prepare_form_batch_change` | Две закреплённые локальные копии, до 32 форм, без загрузки в базу |
 | Разобрать структуру формы | `inspect_form_layout` | Один Form.xml или Form.bin |
 | Найти обработчик кнопки | `inspect_form_layout` с `check_commands` | Form.xml и отдельно разрешённый Form/Module.bsl |
-| Сравнить обычную и управляемую формы | `compare_form_layout` | Пара Form.bin и Form.xml |
+| Сравнить обычную и управляемую формы | `compare_form_layout` | Пара Form.bin и Form.xml · [учебная схема](docs/forms.svg) |
 | Построить локальную HTML-схему | `render_form_preview` | Та же пара и разрешённый каталог вывода |
 | Подготовить модули обычных форм и веб-сервисов | `prepare_resource_module_change` и `prepare_resource_module_batch` | XML 2.11, сохранённый Form.bin или Module.bsl и новый текст для каждого из 1–32 объектов |
 | Сверить модули с основной конфигурацией | `prepare_existing_module_deployment` в режиме `rust-module-preflight-v3` | Отдельная учебная FileDB и проверенные одиночные пакеты. Без применения |
