@@ -52,7 +52,7 @@ fn sealed(path: &Path, hash: &str) -> Result<(File, Vec<u8>)> {
     need(digest(&b) == hash, "SOURCE_DRIFT")?;
     Ok((f, b))
 }
-fn owner(pid: u32, birth: u64) -> Result<()> {
+pub(crate) fn owner(pid: u32, birth: u64) -> Result<()> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         need(snap != INVALID_HANDLE_VALUE, "PID_SNAPSHOT")?;
@@ -148,17 +148,36 @@ pub(super) fn run(pin: &str) -> Result<()> {
             && root
                 .parent()
                 .and_then(Path::file_name)
-                .is_some_and(|p| p == "role-application")
+                .is_some_and(|p| p == "role-application" || p == "event-application")
             && hex(key, 32)
             && exe == dir.join("worker.exe"),
         "SCOPE",
     )?;
     let (_seal, data) = sealed(&dir.join("job.json"), pin)?;
     let job: Grant = serde_json::from_slice(&data).map_err(|_| "JOB")?;
+    let (slot, domain, claim, intent) = match (job.allowed, job.event_step.as_deref()) {
+        (Some(allowed), None) => (
+            if allowed { "allowed" } else { "denied" },
+            "role-application",
+            "role.claim",
+            "role-operation/intent.json",
+        ),
+        (None, Some(step @ ("control" | "check-control" | "trigger" | "check-trigger"))) => (
+            step,
+            "event-application",
+            "event.claim",
+            "event-operation/intent.json",
+        ),
+        _ => return Err("WORKER_SCOPE"),
+    };
     need(
         job.artificial
             && job.root == root.to_str().ok_or("ROOT")?
-            && dir == root.join(if job.allowed { "allowed" } else { "denied" })
+            && dir == root.join(slot)
+            && root
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|s| s == domain)
             && hex(&job.request, 64)
             && hex(&job.authority, 64)
             && hex(&job.operation, 32),
@@ -172,7 +191,13 @@ pub(super) fn run(pin: &str) -> Result<()> {
     need(
         auth["artificial"] == true
             && auth["root"] == job.root
-            && auth["allowReadUsers"] == true
+            && if job.allowed.is_some() {
+                auth["allowReadUsers"] == true && auth["schemaVersion"] == 1
+            } else {
+                auth["allowControlWrite"] == true
+                    && auth["allowTriggerWrite"] == true
+                    && auth["schemaVersion"] == 2
+            }
             && auth["operationId"] == job.operation
             && auth["workerSha256"] == job.worker
             && auth["databaseId"] == serde_json::json!(job.database)
@@ -181,8 +206,8 @@ pub(super) fn run(pin: &str) -> Result<()> {
             && auth["allowLoad"] == true,
         "AUTHORITY",
     )?;
-    held.push(sealed(&root.join("role.claim"), &digest(job.authority.as_bytes()))?.0);
-    held.push(sealed(&root.join("role-operation/intent.json"), &job.request)?.0);
+    held.push(sealed(&root.join(claim), &digest(job.authority.as_bytes()))?.0);
+    held.push(sealed(&root.join(intent), &job.request)?.0);
     let (runtime, raw) = sealed(&root.join("runtime.json"), &job.runtime)?;
     held.push(runtime);
     let rt: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| "RUNTIME")?;
@@ -229,7 +254,7 @@ pub(super) fn run(pin: &str) -> Result<()> {
     let value = super::profile::run(dir, || {
         check_env(dir)?;
         check(root, &job)?;
-        super::dispatch::witness(root, dll.to_str().ok_or("DLL")?, job.allowed)
+        super::dispatch::witness(root, dll.to_str().ok_or("DLL")?, &job)
     })?;
     check(root, &job)?;
     let response = serde_json::json!({"pid":process::id(),"request":pin,"operation":job.operation,

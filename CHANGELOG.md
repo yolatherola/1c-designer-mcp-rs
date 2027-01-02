@@ -2,6 +2,8 @@
 
 ## 2027-01-02
 
+- Added `apply_and_test_event_subscription` for one synthetic XML 2.11 handler change. It checks a control write before loading and a trigger write after updating, then verifies each result through a fresh connection. Receipt review never replays a write. Offline tests run without the separate 8.3.18.1208 x86 fixture.
+
 - Added `apply_and_test_role` for one unbound 8.3.18.1208 x86 training FileDB. It verifies a two-file XML delta, checks one query with two users through an isolated Rust worker and supports receipt review without replay. Offline tests cover policy, authority and incomplete receipts. Live checks require an external fixture.
 
 - Added `apply_boolean_constant_from_plan` for two-client 8.3.18.1208 x86 training pairs. The host must authorize the configuration root separately and supply an exact capture receipt. Loading stops before database update. A second call verifies the pending registration and role rights before updating. Status remains available for an interrupted operation when its original input is missing.

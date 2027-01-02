@@ -1,4 +1,4 @@
-//! Explicit application and durable status for one closed, unbound role training fixture.
+//! Explicit application and durable status for closed, unbound role and subscription fixtures.
 mod xml;
 use super::*;
 use crate::{
@@ -21,6 +21,10 @@ use windows_sys::Win32::{
     System::Threading::*,
 };
 pub(crate) const APPLY: &str = "apply_and_test_role";
+pub(crate) const EVENT: &str = "apply_and_test_event_subscription";
+const SUB: &str = "EventSubscriptions/FixtureSubscription.xml";
+const EVENT_SLOTS: &[&str] = &["control", "check-control", "trigger", "check-trigger"];
+const ROLE_SLOTS: &[&str] = &["allowed", "denied"];
 const OP: &str = "operation_status";
 const INVALID: &str = "ROLE_PROFILE";
 const UNSURE: &str = "ROLE_UNKNOWN";
@@ -96,7 +100,9 @@ struct Grant {
     package_sha256: String,
     allow_load: bool,
     allow_update: bool,
-    allow_read_users: bool,
+    allow_read_users: Option<bool>,
+    allow_control_write: Option<bool>,
+    allow_trigger_write: Option<bool>,
     worker_sha256: String,
     platform_exe: PathBuf,
 }
@@ -129,8 +135,13 @@ impl Reader {
             args.len() == 6 && args[2] == "--sha256" && args[4] == "--worker-sha256",
             INVALID,
         )?;
-        let review = args[0] == "--review-role-application";
-        need(review || args[0] == "--role-application", INVALID)?;
+        let (event, review) = match args[0].to_str() {
+            Some("--review-event-application") => (true, true),
+            Some("--event-application") => (true, false),
+            Some("--review-role-application") => (false, true),
+            Some("--role-application") => (false, false),
+            _ => return Err(INVALID),
+        };
         let path = PathBuf::from(&args[1]);
         let pin = args[3]
             .to_str()
@@ -139,11 +150,15 @@ impl Reader {
             .to_string();
         let g: Grant = serde_json::from_slice(&pinned(&path, &pin, LIMIT)?).map_err(|_| INVALID)?;
         need(
-            g.schema_version == 1
-                && g.root
-                    .parent()
-                    .and_then(Path::file_name)
-                    .is_some_and(|s| s == "role-application")
+            g.resources.event() == event
+                && g.schema_version == if event { 2 } else { 1 }
+                && g.root.parent().and_then(Path::file_name).is_some_and(|s| {
+                    s == if event {
+                        "event-application"
+                    } else {
+                        "role-application"
+                    }
+                })
                 && g.root
                     .to_str()
                     .is_some_and(|s| s.len() <= 164 && !s.contains(['"', ';', '%', '\n', '\r']))
@@ -165,17 +180,31 @@ impl Reader {
                 && !g.database_id.contains(&0)
                 && hex(&g.birth, 16)
                 && hex(&g.ticket_sha256, 64)
+                && g.package_sha256 == sha256(&bytes(&json!(g.candidate))?)
+                && g.allow_load
+                && g.allow_update,
+            INVALID,
+        )?;
+        let permitted = if event {
+            g.allow_control_write == Some(true)
+                && g.allow_trigger_write == Some(true)
+                && g.allow_read_users.is_none()
+                && [&g.baseline, &g.saved, &g.candidate]
+                    .iter()
+                    .all(|m| m.len() == 1 && m.get(SUB).is_some_and(|p| hex(p, 64)))
+                && g.baseline[SUB] != g.saved[SUB]
+                && g.baseline[SUB] != g.candidate[SUB]
+        } else {
+            g.allow_read_users == Some(true)
+                && g.allow_control_write.is_none()
+                && g.allow_trigger_write.is_none()
                 && hashes(&g.baseline)
                 && hashes(&g.saved)
                 && hashes(&g.candidate)
                 && g.baseline[DESC] == g.saved[DESC]
                 && g.baseline[RIGHTS] != g.saved[RIGHTS]
-                && g.package_sha256 == sha256(&bytes(&json!(g.candidate))?)
-                && g.allow_load
-                && g.allow_update
-                && g.allow_read_users,
-            INVALID,
-        )?;
+        };
+        need(permitted, INVALID)?;
         g.resources.validate(&g.object_uuid)?;
         Ok(Self {
             g,
@@ -184,11 +213,38 @@ impl Reader {
             busy: Mutex::new(()),
         })
     }
+    pub(crate) fn event(&self) -> bool {
+        self.g.resources.event()
+    }
+    fn slots(&self) -> &'static [&'static str] {
+        if self.event() {
+            EVENT_SLOTS
+        } else {
+            ROLE_SLOTS
+        }
+    }
+    fn claim(&self) -> PathBuf {
+        self.g.root.join(if self.event() {
+            "event.claim"
+        } else {
+            "role.claim"
+        })
+    }
     fn dir(&self) -> PathBuf {
-        self.g.root.join("role-operation")
+        self.g.root.join(if self.event() {
+            "event-operation"
+        } else {
+            "role-operation"
+        })
     }
     pub(crate) fn primary(&self) -> &'static str {
-        if self.review { OP } else { APPLY }
+        if self.review {
+            OP
+        } else if self.event() {
+            EVENT
+        } else {
+            APPLY
+        }
     }
     pub(crate) fn status(&self) -> Value {
         json!({"operationId":self.g.operation_id,"reviewOnly":self.review,"automaticRetry":false,"repository":false})
@@ -196,7 +252,7 @@ impl Reader {
     fn args(&self, key: &str) -> Option<Value> {
         match key {
             OP => Some(json!({"operationId":self.g.operation_id})),
-            APPLY if !self.review => Some(
+            APPLY | EVENT if self.primary() == key && !self.review => Some(
                 json!({"objectUuid":self.g.object_uuid,"expectedPackageSha256":self.g.package_sha256,"nocache":true}),
             ),
             _ => None,
@@ -216,7 +272,12 @@ impl Reader {
             .collect::<BTreeMap<_, _>>();
         let schema = json!({"type":"object","properties":props,"required":props.keys().collect::<Vec<_>>(),"additionalProperties":false});
         let (name, help) = if key == OP {
-            (OP, "Verify the sealed role receipt without starting 1C.")
+            (OP, "Verify the sealed fixture receipt without starting 1C.")
+        } else if key == EVENT {
+            (
+                EVENT,
+                "Switch one OnWrite handler on the training FileDB and verify two authorized test writes.",
+            )
         } else {
             (
                 APPLY,
@@ -228,14 +289,14 @@ impl Reader {
                 ToolAnnotations::new()
                     .read_only(key == OP)
                     .idempotent(key == OP)
-                    .destructive(key == APPLY)
+                    .destructive(key != OP)
                     .open_world(false),
             ),
         )
     }
     fn intent(&self) -> Value {
         json!({"operationId":self.g.operation_id,"authority":self.pin,"databaseId":self.g.database_id,
-        "package":self.g.package_sha256,"worker":self.g.worker_sha256,"automaticRetry":false,"request":self.args(APPLY).unwrap_or_else(||
+        "package":self.g.package_sha256,"worker":self.g.worker_sha256,"automaticRetry":false,"request":self.args(if self.event(){EVENT}else{APPLY}).unwrap_or_else(||
             json!({"objectUuid":self.g.object_uuid,"expectedPackageSha256":self.g.package_sha256,"nocache":true}))})
     }
     fn inputs(&self, held: &mut Vec<File>) -> Check<()> {
@@ -249,15 +310,38 @@ impl Reader {
             ("saved", &g.saved),
         ] {
             let files = load_exact(&r.join(name), pins, held)?;
-            xml::check(&files, &g.object_uuid, name != "baseline")?;
+            if self.event() {
+                xml::subscription(
+                    files.get(SUB).ok_or("EVENT_XML")?,
+                    &g.object_uuid,
+                    name != "baseline",
+                )
+                .map_err(|_| "EVENT_XML")?;
+            } else {
+                xml::check(&files, &g.object_uuid, name != "baseline")?;
+            }
         }
-        for (name, data) in [
-            ("read.txt", "\u{feff}Role.FixtureReader\r\n"),
-            (
-                "load.txt",
-                "\u{feff}Roles/FixtureReader.xml\r\nRoles/FixtureReader/Ext/Rights.xml\r\n",
-            ),
-        ] {
+        let selectors = if self.event() {
+            [
+                (
+                    "read.txt",
+                    "\u{feff}EventSubscription.FixtureSubscription\r\n",
+                ),
+                (
+                    "load.txt",
+                    "\u{feff}EventSubscriptions/FixtureSubscription.xml\r\n",
+                ),
+            ]
+        } else {
+            [
+                ("read.txt", "\u{feff}Role.FixtureReader\r\n"),
+                (
+                    "load.txt",
+                    "\u{feff}Roles/FixtureReader.xml\r\nRoles/FixtureReader/Ext/Rights.xml\r\n",
+                ),
+            ]
+        };
+        for (name, data) in selectors {
             locked(&r.join(name), &sha256(data.as_bytes()), LIMIT, held)?;
         }
         Ok(())
@@ -279,9 +363,7 @@ impl Reader {
         need(self.args(key).is_some_and(|a| a == args), "ROLE_ARGUMENTS")?;
         let _one = self.busy.try_lock().map_err(|_| "ROLE_BUSY")?;
         let dir = self.dir();
-        if exists(&dir).map_err(|_| UNSURE)?
-            || exists(&self.g.root.join("role.claim")).map_err(|_| UNSURE)?
-        {
+        if exists(&dir).map_err(|_| UNSURE)? || exists(&self.claim()).map_err(|_| UNSURE)? {
             return self.review().map_err(|_| UNSURE);
         }
         if key == OP {
@@ -290,14 +372,15 @@ impl Reader {
             );
         }
         let mut job = Job::open(self)?;
-        persist_bytes(&self.g.root.join("role.claim"), self.pin.as_bytes()).map_err(|_| UNSURE)?;
+        persist_bytes(&self.claim(), self.pin.as_bytes()).map_err(|_| UNSURE)?;
         fs::create_dir(&dir).map_err(|_| UNSURE)?;
         job.apply().map_err(|_| UNSURE)?;
         self.review().map_err(|_| UNSURE)
     }
     pub(crate) fn call(&self, key: &str, args: Value) -> Result<Value, Value> {
         self.execute(key, args).map_err(|code| {
-            json!({"code":code,"operationId":self.g.operation_id,
+            let reported=if self.event(){code.replacen("ROLE_","EVENT_",1)}else{code.to_owned()};
+            json!({"code":reported,"operationId":self.g.operation_id,
             "writeAuthorized":false,"state":if code==UNSURE{"Unknown"}else{"Refused"},"automaticRetry":false})
         })
     }
@@ -312,7 +395,12 @@ struct Job<'a> {
 impl<'a> Job<'a> {
     fn open(r: &'a Reader) -> Check<Self> {
         let g = &r.g;
-        let ticket = std::env::var("DESIGNER_ROLE_FIXTURE_TICKET").map_err(|_| OWNER)?;
+        let ticket = std::env::var(if r.event() {
+            "DESIGNER_EVENT_FIXTURE_TICKET"
+        } else {
+            "DESIGNER_ROLE_FIXTURE_TICKET"
+        })
+        .map_err(|_| OWNER)?;
         need(
             hex(&ticket, 32) && sha256(ticket.as_bytes()) == g.ticket_sha256,
             OWNER,
@@ -321,7 +409,7 @@ impl<'a> Job<'a> {
         environment::check_private()?;
         let mut held = vec![directory(&g.root)?, directory(&g.root.join("database"))?];
         r.inputs(&mut held)?;
-        for name in ["allowed", "denied"] {
+        for name in r.slots() {
             let slot = g.root.join(name);
             load_exact(
                 &slot,
@@ -382,9 +470,10 @@ impl<'a> Job<'a> {
             "DESIGNER".into(),
             "/F".into(),
             string(root.join("database"))?,
-            "/N".into(),
-            "FixtureAdmin".into(),
         ];
+        if !r.event() {
+            args.extend(["/N".into(), "FixtureAdmin".into()]);
+        }
         let dest = self.dir.join(label);
         let load = action == "load";
         if action == "update" {
@@ -460,9 +549,14 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    fn witness(&mut self, allowed: bool) -> Check<()> {
+    fn witness(&mut self, label: &str) -> Check<()> {
         let r = self.reader;
-        let label = if allowed { "allowed" } else { "denied" };
+        need(r.slots().contains(&label), UNSURE)?;
+        let phase = if matches!(label, "control" | "check-control") {
+            Phase::Before
+        } else {
+            Phase::Applied
+        };
         let dir = r.g.root.join(label);
         let profile = dir.join("profile");
         let local = profile.join("AppData").join("Local");
@@ -491,7 +585,7 @@ impl<'a> Job<'a> {
         let pid = process::id();
         let parent_birth = birth(unsafe { GetCurrentProcess() })?;
         let job = dir.join("job.json");
-        let grant = r.job(allowed, pid, parent_birth)?;
+        let grant = r.job(label, pid, parent_birth)?;
         let pin = write(&job, &grant)?;
         locked(&job, &pin, LIMIT, &mut self.held)?;
         let system = std::env::var("SYSTEMROOT").map_err(|_| OWNER)?;
@@ -529,7 +623,8 @@ impl<'a> Job<'a> {
                 cmd.env(k, v);
             }
         }
-        self.check(Phase::Applied)?;
+        self.check(phase)?;
+        r.inputs(&mut self.held)?;
         let child = cmd.spawn().map_err(|_| UNSURE)?;
         let child_pid = child.id();
         let start = birth(child.as_raw_handle())?;
@@ -549,8 +644,8 @@ impl<'a> Job<'a> {
             json!({"stage":label,"closed":true,"code":code}),
         )?;
         need(code == 0, UNSURE)?;
-        self.check(Phase::Applied)?;
-        r.observe(allowed, &mut self.held)?;
+        self.check(phase)?;
+        r.observe(label, &mut self.held)?;
         Ok(())
     }
     fn apply(&mut self) -> Check<()> {
@@ -563,12 +658,21 @@ impl<'a> Job<'a> {
             self.held.push(directory(&path)?);
         }
         self.designer("before", Phase::Before, "read", Phase::Before)?;
+        if r.event() {
+            self.witness("control")?;
+            self.witness("check-control")?;
+        }
         self.designer("load", Phase::Before, "load", Phase::Loaded)?;
         self.designer("saved", Phase::Loaded, "read", Phase::Loaded)?;
         self.designer("update", Phase::Loaded, "update", Phase::Applied)?;
         self.designer("final", Phase::Applied, "read", Phase::Applied)?;
-        self.witness(true)?;
-        self.witness(false)?;
+        if r.event() {
+            self.witness("trigger")?;
+            self.witness("check-trigger")?;
+        } else {
+            self.witness("allowed")?;
+            self.witness("denied")?;
+        }
         let result = r.evidence(&mut self.held)?;
         self.check(Phase::Applied)?;
         let pin = write(&self.dir.join("verified.json"), &result)?;
@@ -577,40 +681,26 @@ impl<'a> Job<'a> {
     }
 }
 impl Reader {
-    fn job(&self, allowed: bool, pid: u32, birth: u64) -> Check<Value> {
-        Ok(
-            json!({"root":self.g.root,"allowed":allowed,"pid":pid,"birth":birth,"artificial":true,
+    fn job(&self, label: &str, pid: u32, birth: u64) -> Check<Value> {
+        need(self.slots().contains(&label), UNSURE)?;
+        let mut job = json!({"root":self.g.root,"pid":pid,"birth":birth,"artificial":true,
             "database":self.g.database_id,"worker":self.g.worker_sha256,"request":sha256(&bytes(&self.intent())?),
-            "operation":self.g.operation_id,"authority":self.pin,"runtime":self.g.runtime_sha256}),
-        )
-    }
-    fn observe(&self, allowed: bool, held: &mut Vec<File>) -> Check<Value> {
-        let (label, user, role, status, code, err) = if allowed {
-            (
-                "allowed",
-                "FixtureAllowed",
-                "FixtureReader",
-                "completed",
-                "ROLE01",
-                "",
-            )
+            "operation":self.g.operation_id,"authority":self.pin,"runtime":self.g.runtime_sha256});
+        if self.event() {
+            job["event_step"] = json!(label)
         } else {
-            (
-                "denied",
-                "FixtureDenied",
-                "FixtureBarred",
-                "platform-denied",
-                "",
-                DENIED,
-            )
-        };
+            job["allowed"] = json!(label == "allowed")
+        }
+        Ok(job)
+    }
+    fn observe(&self, label: &str, held: &mut Vec<File>) -> Check<Value> {
         let d = self.g.root.join(label);
         let info = read(&self.dir().join(format!("{label}-process.json")))?;
         let server = info["server"]
             .as_u64()
             .and_then(|i| u32::try_from(i).ok())
             .ok_or(UNSURE)?;
-        let job = self.job(allowed, server, info["serverBirth"].as_u64().ok_or(UNSURE)?)?;
+        let job = self.job(label, server, info["serverBirth"].as_u64().ok_or(UNSURE)?)?;
         let pin = sha256(&bytes(&job)?);
         need(info["request"] == pin, UNSURE)?;
         locked(&d.join("job.json"), &pin, LIMIT, held)?;
@@ -620,8 +710,42 @@ impl Reader {
             4 * 1024 * 1024,
             held,
         )?;
-        let row = json!({"authenticatedUser":user,"role":role,"roleAvailable":true,"readRight":allowed,
-            "queryStatus":status,"selectedCode":code,"secondRow":false,"queryDiagnostic":err});
+        let mut extra = Vec::new();
+        let row = if self.event() {
+            let (code, before, after, write) = match label {
+                "control" => ("EVENT04", 1, 1, 1),
+                "check-control" => ("EVENT04", 1, 1, 0),
+                "trigger" => ("EVENT05", 1, 2, 1),
+                "check-trigger" => ("EVENT05", 2, 2, 0),
+                _ => return Err(UNSURE),
+            };
+            extra.push(("observation", label));
+            if write == 1 {
+                extra.extend([("write-intent", code), ("write-returned", code)]);
+            } else {
+                for name in ["write-intent.json", "write-returned.json"] {
+                    need(!exists(&d.join(name))?, UNSURE)?;
+                }
+            }
+            json!({"step":label,"code":code,"controlPresent":true,"triggerPresent":after==2,
+                "counterBefore":before,"counterAfter":after,"invocations":after-before,"testWrites":write})
+        } else {
+            let allowed = label == "allowed";
+            let (user, role, status, code, err) = if allowed {
+                ("FixtureAllowed", "FixtureReader", "completed", "ROLE01", "")
+            } else {
+                (
+                    "FixtureDenied",
+                    "FixtureBarred",
+                    "platform-denied",
+                    "",
+                    DENIED,
+                )
+            };
+            extra.push(("query-intent", user));
+            json!({"authenticatedUser":user,"role":role,"roleAvailable":true,"readRight":allowed,
+                "queryStatus":status,"selectedCode":code,"secondRow":false,"queryDiagnostic":err})
+        };
         let pid = &info["pid"];
         let expected = json!({"pid":pid,"request":pin,"operation":self.g.operation_id,"profileClosed":true,
             "regFreeCom":true,"witness":row});
@@ -638,9 +762,11 @@ impl Reader {
             ("profile-verified", &nonce),
             ("profile-closed", &nonce),
             ("com-closed", "released"),
-            ("query-intent", user),
             ("verified", &result),
-        ] {
+        ]
+        .into_iter()
+        .chain(extra)
+        {
             let hash = sha256(&bytes(&json!({"event":event,"pid":pid,"value":value}))?);
             locked(&d.join(format!("{event}.json")), &hash, LIMIT, held)?;
         }
@@ -648,12 +774,7 @@ impl Reader {
     }
     fn evidence(&self, held: &mut Vec<File>) -> Check<Value> {
         let d = self.dir();
-        locked(
-            &self.g.root.join("role.claim"),
-            &sha256(self.pin.as_bytes()),
-            64,
-            held,
-        )?;
+        locked(&self.claim(), &sha256(self.pin.as_bytes()), 64, held)?;
         locked(
             &d.join("intent.json"),
             &sha256(&bytes(&self.intent())?),
@@ -662,10 +783,25 @@ impl Reader {
         )?;
         let mut journal = Hashes::new();
         let mut last = None;
-        for stage in [
-            "before", "load", "saved", "update", "final", "allowed", "denied",
-        ] {
-            let task = matches!(stage, "allowed" | "denied");
+        let order: &[&str] = if self.event() {
+            &[
+                "before",
+                "control",
+                "check-control",
+                "load",
+                "saved",
+                "update",
+                "final",
+                "trigger",
+                "check-trigger",
+            ]
+        } else {
+            &[
+                "before", "load", "saved", "update", "final", "allowed", "denied",
+            ]
+        };
+        for &stage in order {
+            let task = self.slots().contains(&stage);
             for suffix in ["intent", "process", "exit"] {
                 if task && suffix == "intent" {
                     continue;
@@ -714,15 +850,48 @@ impl Reader {
                 held,
             )?;
         }
-        let a = self.observe(true, held)?;
-        let b = self.observe(false, held)?;
-        need(a["profileNonce"] != b["profileNonce"], UNSURE)?;
+        let mut witnesses = Vec::new();
+        let mut profiles = std::collections::BTreeSet::new();
+        let mut server = None;
+        for &label in self.slots() {
+            let info = read(&d.join(format!("{label}-process.json")))?;
+            let id = (
+                info["server"].as_u64().ok_or(UNSURE)?,
+                info["serverBirth"].as_u64().ok_or(UNSURE)?,
+            );
+            need(
+                id.0 > 0 && id.1 > 0 && server.replace(id).is_none_or(|old| old == id),
+                UNSURE,
+            )?;
+            let observation = self.observe(label, held)?;
+            need(
+                profiles.insert(
+                    observation["profileNonce"]
+                        .as_str()
+                        .ok_or(UNSURE)?
+                        .to_owned(),
+                ),
+                UNSURE,
+            )?;
+            witnesses.push(observation);
+        }
+        let (object, proof) = if self.event() {
+            (
+                "EventSubscription.FixtureSubscription",
+                json!({"event":"OnWrite","controlWrites":1,"triggerWrites":1,"observations":witnesses}),
+            )
+        } else {
+            (
+                "Role.FixtureReader",
+                json!({"sameAction":"read-known-catalog-row","users":witnesses}),
+            )
+        };
         Ok(
             json!({"state":"Succeeded","status":"passed","code":"METADATA_WITNESS_PASSED",
             "operationId":self.g.operation_id,"resultKnown":true,"automaticRetry":false,
-            "objectUuid":self.g.object_uuid,"objectName":"Role.FixtureReader","packageSha256":self.g.package_sha256,
+            "objectUuid":self.g.object_uuid,"objectName":object,"packageSha256":self.g.package_sha256,
             "databaseId":self.g.database_id,"authoritySha256":self.pin,"journal":journal,
-            "verifiedFiles":self.g.saved,"proof":{"sameAction":"read-known-catalog-row","users":[a,b]},
+            "verifiedFiles":self.g.saved,"proof":proof,
             "targetedObjects":1,"fullExports":0,"repository":false,"writeAuthorized":false}),
         )
     }

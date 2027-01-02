@@ -34,6 +34,8 @@ Use `--managed-forms <profile.json> --sha256 <profile-sha256>` with two pinned l
 
 ## Explore BSL context and XML templates offline
 
+Run `cargo test --release --locked event` in the [server directory](components/designer-mcp-rs/) to test the event subscription policy offline. The live `apply_and_test_event_subscription` check compares two test writes and reads the counter in separate processes on a dedicated 8.3.18.1208 x86 training database.
+
 Run `cargo test --release --locked role` in the component directory to check the [role restrictions](components/designer-mcp-rs/README.md#проверка-прав-двух-учебных-пользователей) without 1C. Applying a single catalog read permission and testing the same query as two users requires a separate 8.3.18.1208 x86 training FileDB and a 32-bit Rust worker.
 
 With the corresponding profiles, `saved_search_symbols` and `saved_get_context` cover previously observed modules. For unsaved text, `live_get_editor_context` reports callers and callees within one editor snapshot. Ambiguous links stay unresolved. Configuration-wide indexing is still planned. Syntax checking requires an optional external analyzer.

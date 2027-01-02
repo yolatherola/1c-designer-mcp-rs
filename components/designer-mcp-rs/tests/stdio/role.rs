@@ -13,7 +13,10 @@ struct Role {
 }
 impl Role {
     fn new() -> Self {
-        let root = env::temp_dir().join("role-application").join(format!(
+        Self::fixture("role-application")
+    }
+    fn fixture(domain: &str) -> Self {
+        let root = env::temp_dir().join(domain).join(format!(
             "{:032x}",
             windows::core::GUID::new().unwrap().to_u128()
         ));
@@ -42,7 +45,14 @@ impl Role {
         let data = serde_json::to_vec(&self.grant).unwrap();
         fs::write(&file, &data).unwrap();
         let mut cmd = command();
-        cmd.arg(if review {
+        let event = self.root.parent().unwrap().ends_with("event-application");
+        cmd.arg(if event {
+            if review {
+                "--review-event-application"
+            } else {
+                "--event-application"
+            }
+        } else if review {
             "--review-role-application"
         } else {
             "--role-application"
@@ -112,4 +122,101 @@ fn role_status_without_receipt_never_grants_a_retry() {
     assert_eq!(status["automaticRetry"], false);
     review.finish();
     assert!(!f.root.join("role-operation").exists());
+}
+
+const EVENT: &str = "apply_and_test_event_subscription";
+fn subscription() -> Role {
+    let mut f = Role::fixture("event-application");
+    let g = &mut f.grant;
+    g["schemaVersion"] = json!(2);
+    g.as_object_mut().unwrap().remove("allowReadUsers");
+    g["allowControlWrite"] = json!(true);
+    g["allowTriggerWrite"] = json!(true);
+    for stage in ["candidate", "baseline", "saved"] {
+        g[stage] = json!({"EventSubscriptions/FixtureSubscription.xml":hash(stage.as_bytes())});
+    }
+    g["packageSha256"] = json!(hash(&serde_json::to_vec(&g["candidate"]).unwrap()));
+    let mut before = json!({});
+    for i in 1..=5 {
+        before[id(i)] = json!(hash(b"item"));
+    }
+    before[format!("{}.0", id(3))] = json!(hash(b"module"));
+    g["resources"] = json!({"configuration":id(2),"hooks":id(3),"counter":id(4),"catalog":id(5),
+        "hookTextSha256":hash(b"handler"),"appliedEventSha256":hash(b"new"),"before":before});
+    f
+}
+#[test]
+fn event_requires_two_separate_test_write_permissions_and_exact_resources() {
+    let mut f = subscription();
+    let original = f.grant.clone();
+    for field in [
+        "allowControlWrite",
+        "allowTriggerWrite",
+        "allowLoad",
+        "allowUpdate",
+        "allowReadUsers",
+        "duplicate",
+        "extra",
+        "missing",
+        "version",
+        "baseline",
+    ] {
+        f.grant = original.clone();
+        let g = &mut f.grant;
+        match field {
+            "duplicate" => g["resources"]["counter"] = json!(id(3)),
+            "extra" => g["candidate"]["other.xml"] = json!(hash(b"file")),
+            "missing" => {
+                g["resources"]["before"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(&id(4));
+            }
+            "version" => g["schemaVersion"] = json!(1),
+            "baseline" => g["baseline"] = g["candidate"].clone(),
+            "allowReadUsers" => g[field] = json!(true),
+            _ => g[field] = json!(false),
+        }
+        let out = f.launch(false, &hash(b"worker")).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{field}");
+    }
+}
+#[test]
+fn event_review_is_read_only_and_an_unsealed_claim_blocks_the_operation() {
+    let f = subscription();
+    let op = json!({"operationId":KEY});
+    let mut client = Client::start(&mut f.launch(false, &hash(b"worker")));
+    let tools = client.rpc("tools/list", json!({}));
+    let listed = tools["result"]["tools"].as_array().unwrap();
+    assert!(listed.iter().all(|t| t["name"] != APPLY));
+    let tool = listed.iter().find(|t| t["name"] == EVENT).unwrap();
+    assert_eq!(tool["annotations"]["destructiveHint"], true);
+    let args =
+        json!({"objectUuid":id(1),"nocache":true,"expectedPackageSha256":f.grant["packageSha256"]});
+    assert_eq!(
+        client.call(STATUS, op.clone(), false)["state"],
+        "NotStarted"
+    );
+    let mut bad = args.clone();
+    bad["force"] = json!(true);
+    assert_eq!(client.call(EVENT, bad, true)["state"], "Refused");
+    assert_eq!(client.call(EVENT, args, true)["state"], "Refused");
+    client.finish();
+    assert!(!f.root.join("event.claim").exists());
+    fs::write(f.root.join("event.claim"), b"open").unwrap();
+    let mut review = Client::start(&mut f.launch(true, &hash(b"worker")));
+    let menu = review.rpc("tools/list", json!({}));
+    assert!(
+        menu["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != EVENT && t["name"] != APPLY)
+    );
+    let result = review.call(STATUS, op, true);
+    assert_eq!(result["state"], "Unknown");
+    assert_eq!(result["code"], "EVENT_UNKNOWN");
+    assert_eq!(result["automaticRetry"], false);
+    review.finish();
+    assert!(!f.root.join("event-operation").exists());
 }

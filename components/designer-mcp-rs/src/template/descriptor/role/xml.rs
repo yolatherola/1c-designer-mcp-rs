@@ -138,8 +138,75 @@ pub(super) fn check(files: &Files, id: &str, with_read: bool) -> Check<()> {
     rights(files.get(RIGHTS).ok_or(BAD)?, with_read)
 }
 
+const CORE: &str = "http://v8.1c.ru/8.1/data/core";
+const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
+const OFF: &str = "CommonModule.FixtureHooks.IgnoreFixtureWrite";
+const ON: &str = "CommonModule.FixtureHooks.OnFixtureWrite";
+pub(super) fn subscription(data: &[u8], id: &str, enabled: bool) -> Check<()> {
+    let doc = document(data)?;
+    let root = doc.root_element();
+    need(
+        root.has_tag_name((MD, "MetaDataObject"))
+            && root.attributes().len() == 1
+            && root.attribute("version") == Some("2.11"),
+        BAD,
+    )?;
+    let sub = children(root, MD, 1)?[0];
+    need(
+        sub.has_tag_name((MD, "EventSubscription"))
+            && sub.attributes().len() == 1
+            && sub.attribute("uuid") == Some(id),
+        BAD,
+    )?;
+    let props = children(sub, MD, 1)?[0];
+    tag(props, "Properties")?;
+    let fields = children(props, MD, 6)?;
+    tag(fields[1], "Synonym")?;
+    tag(fields[2], "Comment")?;
+    tag(fields[3], "Source")?;
+    let ty = children(fields[3], CORE, 1)?[0];
+    need(
+        leaf(fields[0], "Name")? == "FixtureSubscription"
+            && !fields[1].has_children()
+            && !fields[2].has_children()
+            && ty.lookup_namespace_uri(Some("cfg")) == Some(CFG)
+            && leaf(ty, "Type")? == "cfg:CatalogObject.FixtureCatalog"
+            && leaf(fields[4], "Event")? == "OnWrite"
+            && leaf(fields[5], "Handler")? == if enabled { ON } else { OFF },
+        BAD,
+    )
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn event_requires_exact_source_namespace_handler_and_trigger() {
+        let id = "00000000-1111-2222-3333-444444444444";
+        let data = format!(
+            r#"<MetaDataObject xmlns="{MD}" xmlns:v8="{CORE}" xmlns:cfg="{CFG}" version="2.11"><EventSubscription uuid="{id}"><Properties><Name>FixtureSubscription</Name><Synonym/><Comment/><Source><v8:Type>cfg:CatalogObject.FixtureCatalog</v8:Type></Source><Event>OnWrite</Event><Handler>{ON}</Handler></Properties></EventSubscription></MetaDataObject>"#
+        );
+        subscription(data.as_bytes(), id, true).unwrap();
+        subscription(data.replace(ON, OFF).as_bytes(), id, false).unwrap();
+        assert!(subscription(data.as_bytes(), id, false).is_err());
+        for (old, new) in [
+            (ON, OFF),
+            (ON, "Other"),
+            ("OnWrite", "BeforeWrite"),
+            (CFG, MD),
+            (CORE, MD),
+            (id, "other"),
+            ("FixtureCatalog", "Other"),
+            ("2.11", "2.20"),
+            ("<Comment/>", "<Comment>X</Comment>"),
+            ("</Source>", "<v8:Type>Other</v8:Type></Source>"),
+            ("</Properties>", "<Handler>Other</Handler></Properties>"),
+        ] {
+            assert!(data.contains(old));
+            assert!(
+                subscription(data.replace(old, new).as_bytes(), id, true).is_err(),
+                "{old}"
+            );
+        }
+    }
     use super::*;
     #[test]
     fn role_only_adds_one_catalog_read() {

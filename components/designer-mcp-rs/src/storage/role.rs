@@ -7,13 +7,15 @@ use serde::Deserialize;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Scope {
     configuration: String,
-    admin: String,
-    denied: String,
+    admin: Option<String>,
+    denied: Option<String>,
+    counter: Option<String>,
     catalog: String,
     hooks: String,
     hook_text_sha256: String,
     before: BTreeMap<String, String>,
-    applied_rights_sha256: String,
+    applied_rights_sha256: Option<String>,
+    applied_event_sha256: Option<String>,
 }
 const DRIFT: &str = "ROLE_LAYER_DRIFT";
 #[derive(PartialEq, Copy, Clone)]
@@ -24,18 +26,30 @@ pub(crate) enum Phase {
 }
 
 impl Scope {
+    pub(crate) fn event(&self) -> bool {
+        self.counter.is_some()
+    }
+    fn target(&self, id: &str) -> Check<(String, &str)> {
+        match (
+            &self.applied_rights_sha256,
+            &self.applied_event_sha256,
+            self.event(),
+        ) {
+            (Some(hash), None, false) => Ok((format!("{id}.0"), hash)),
+            (None, Some(hash), true) => Ok((id.to_owned(), hash)),
+            _ => Err(DRIFT),
+        }
+    }
     pub(crate) fn validate(&self, id: &str) -> Check<()> {
-        let keys = [
-            id,
-            &self.configuration,
-            &self.admin,
-            &self.denied,
-            &self.catalog,
-            &self.hooks,
-        ];
-        let distinct = keys.into_iter().collect::<BTreeSet<_>>();
+        let mut keys = vec![id, &self.configuration, &self.catalog, &self.hooks];
+        match (&self.admin, &self.denied, &self.counter) {
+            (Some(admin), Some(denied), None) => keys.extend([admin.as_str(), denied.as_str()]),
+            (None, None, Some(counter)) => keys.push(counter),
+            _ => return Err(DRIFT),
+        }
+        let distinct = keys.iter().copied().collect::<BTreeSet<_>>();
         need(
-            distinct.len() == 6
+            distinct.len() == keys.len()
                 && distinct
                     .iter()
                     .all(|s| uuid(s) && *s != "00000000-0000-0000-0000-000000000000"),
@@ -44,16 +58,19 @@ impl Scope {
         let mut expected = BTreeSet::new();
         for name in keys {
             expected.insert(name.to_string());
-            if name != self.configuration && name != self.catalog {
+            if name == self.hooks
+                || (!self.event() && name != self.configuration && name != self.catalog)
+            {
                 expected.insert(format!("{name}.0"));
             }
         }
+        let (key, pin) = self.target(id)?;
         need(
             self.before.keys().eq(expected.iter())
                 && self.before.values().all(|p| hex(p, 64))
                 && hex(&self.hook_text_sha256, 64)
-                && hex(&self.applied_rights_sha256, 64)
-                && self.before.get(&format!("{id}.0")) != Some(&self.applied_rights_sha256),
+                && hex(pin, 64)
+                && self.before[&key] != pin,
             DRIFT,
         )
     }
@@ -65,7 +82,7 @@ impl Scope {
             files.record(&mut s, "depot.nfo", false)?.is_none(),
             "ROLE_REPOSITORY",
         )?;
-        let changed = format!("{id}.0");
+        let (changed, applied) = self.target(id)?;
         for (saved, table, idx) in [
             (false, "CONFIG", INDEX),
             (true, "CONFIGSAVE", "BYNAMENO_CONFIGSAVE"),
@@ -77,7 +94,15 @@ impl Scope {
             )?;
             if saved {
                 let pending = phase == Phase::Loaded;
-                need(t.names.len() == if pending { 5 } else { 0 }, DRIFT)?;
+                need(
+                    t.names.len()
+                        == if pending {
+                            if self.event() { 4 } else { 5 }
+                        } else {
+                            0
+                        },
+                    DRIFT,
+                )?;
                 if !pending {
                     continue;
                 }
@@ -92,13 +117,13 @@ impl Scope {
                 if saved && name != id && name != &changed {
                     continue;
                 }
-                let expected = if name == &changed && (saved || phase == Phase::Applied) {
-                    &self.applied_rights_sha256
+                let expected: &str = if name == &changed && (saved || phase == Phase::Applied) {
+                    applied
                 } else {
                     old
                 };
                 let raw = t.inflate(&mut s, name, MAX_SOURCE)?;
-                need(&hash(&raw) == expected, DRIFT)?;
+                need(hash(&raw) == expected, DRIFT)?;
                 if name == &self.hooks {
                     need(
                         resource::module_name(&raw, &self.hooks)? == "FixtureHooks",
@@ -107,6 +132,9 @@ impl Scope {
                 } else if name == &format!("{}.0", self.hooks) {
                     let module = resource::module(&raw)?;
                     let normalized = utf8(&module)?.replace("\r\n", "\n");
+                    if self.event() {
+                        need(event_hooks(&normalized), DRIFT)?;
+                    }
                     need(
                         !normalized.contains('\r')
                             && hash(normalized.as_bytes()) == self.hook_text_sha256,
@@ -118,4 +146,27 @@ impl Scope {
         s.verify()?;
         Ok(())
     }
+}
+
+fn event_hooks(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .eq([
+            "Procedure IgnoreFixtureWrite(Source, Cancel) Export",
+            "EndProcedure",
+            "Procedure OnFixtureWrite(Source, Cancel) Export",
+            "Constants.FixtureHits.Set(Constants.FixtureHits.Get() + 1);",
+            "EndProcedure",
+        ])
+}
+#[cfg(test)]
+#[test]
+fn event_hook_cannot_add_a_second_action() {
+    let body = "Procedure IgnoreFixtureWrite(Source, Cancel) Export\nEndProcedure\nProcedure OnFixtureWrite(Source, Cancel) Export\nConstants.FixtureHits.Set(Constants.FixtureHits.Get() + 1);\nEndProcedure";
+    assert!(event_hooks(body));
+    assert!(!event_hooks(&body.replace("+ 1", "+ 2")));
+    assert!(!event_hooks(
+        &body.replace("EndProcedure", "Other();\nEndProcedure")
+    ));
 }

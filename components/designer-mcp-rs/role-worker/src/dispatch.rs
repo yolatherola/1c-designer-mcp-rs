@@ -1,4 +1,5 @@
-//! Fixed read through the selected FileDB COM class factory. No registered ProgID.
+//! Fixed operations through the selected FileDB COM class factory. No registered ProgID.
+mod event;
 use crate::{Result, mark, need};
 use serde_json::{Value, json};
 use std::{ffi::c_void, path::Path, ptr::null_mut};
@@ -6,7 +7,8 @@ use windows::{
     Win32::System::{
         Com::{
             COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize, DISPATCH_FLAGS,
-            DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, IClassFactory, IDispatch,
+            DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, IClassFactory,
+            IDispatch,
         },
         Variant::{VARIANT, VT_BOOL, VT_BSTR},
     },
@@ -61,11 +63,13 @@ fn call(
     let mut id = -1;
     let mut result = VARIANT::default();
     let mut args = arg;
+    let put = flags == DISPATCH_PROPERTYPUT;
+    let mut prop = -3i32;
     let params = DISPPARAMS {
         cArgs: args.is_some() as u32,
         rgvarg: args.as_mut().map_or(null_mut(), |a| a),
-        rgdispidNamedArgs: null_mut(),
-        cNamedArgs: 0,
+        rgdispidNamedArgs: if put { &mut prop } else { null_mut() },
+        cNamedArgs: u32::from(put),
     };
     unsafe {
         obj.GetIDsOfNames(&GUID::zeroed(), &PCWSTR(name.as_ptr()), 1, 0x400, &mut id)
@@ -76,7 +80,7 @@ fn call(
             0x400,
             flags,
             &params,
-            Some(&mut result),
+            if put { None } else { Some(&mut result) },
             None,
             None,
         )
@@ -162,12 +166,16 @@ fn query(root: &Path, dll: &str, allowed: bool) -> Result<Value> {
         "queryStatus":status,"selectedCode":code,"secondRow":second,"queryDiagnostic":error}),
     )
 }
-pub fn witness(root: &Path, dll: &str, allowed: bool) -> Result<Value> {
+pub fn witness(root: &Path, dll: &str, job: &crate::Grant) -> Result<Value> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .map_err(|_| "COM_INIT")?;
     let sta = Apartment;
-    let result = query(root, dll, allowed);
+    let result = match (job.allowed, job.event_step.as_deref()) {
+        (Some(allowed), None) => query(root, dll, allowed),
+        (None, Some(step)) => event::run(root, dll, job, step),
+        _ => Err("WORKER_SCOPE"),
+    };
     // All automation values, references and the session are out of scope before teardown.
     drop(sta);
     mark(root, "com-closed", "released")?;

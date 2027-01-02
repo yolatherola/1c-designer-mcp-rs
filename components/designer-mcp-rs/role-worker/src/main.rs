@@ -1,4 +1,4 @@
-//! Two independently sealed workers on one live training database, run sequentially.
+//! One isolated COM connection per worker on an authorized training FileDB.
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("Build the 8.3.18 training worker for 32-bit Windows only.");
 use serde::Deserialize;
@@ -15,7 +15,8 @@ mod profile;
 #[serde(deny_unknown_fields)]
 struct Grant {
     root: String,
-    allowed: bool,
+    allowed: Option<bool>,
+    event_step: Option<String>,
     pid: u32,
     birth: u64,
     artificial: bool,
