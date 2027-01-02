@@ -45,6 +45,7 @@ enum ReadProfile {
     Modules(Box<template::modules::Reader>),
     Forms(Box<template::forms::Reader>),
     Nested(Box<template::nested::Reader>),
+    Role(Box<template::descriptor::role::Reader>),
     Boolean(Box<template::descriptor::boolean::Reader>),
     Descriptor(Box<template::descriptor::Reader>),
     Unavailable(template::descriptor::Unavailable),
@@ -67,6 +68,7 @@ impl ReadProfile {
             Self::Modules(reader) => reader.primary(),
             Self::Forms(reader) => reader.primary(),
             Self::Nested(_) => template::nested::PLAN,
+            Self::Role(reader) => reader.primary(),
             Self::Boolean(reader) => reader.primary(),
             Self::Descriptor(reader) => reader.primary(),
             Self::Unavailable(_) => "operation_status",
@@ -91,6 +93,7 @@ impl ReadProfile {
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
             Self::Forms(_) => Err("FORM_PACKAGE_SCOPE"),
             Self::Nested(_) => Err("NESTED_SCOPE"),
+            Self::Role(_) => Err("ROLE_SCOPE"),
             Self::Boolean(_) => Err("BOOLEAN_SCOPE"),
             Self::Descriptor(_) | Self::Unavailable(_) => Err("DESCRIPTOR_SCOPE"),
             Self::Resources(_) => Err("RESOURCE_PACKAGE_SCOPE"),
@@ -212,6 +215,9 @@ impl Server {
             return reader.call(name, a);
         }
         if let Some(ReadProfile::Nested(reader)) = &self.profile && name != STATUS {
+            return reader.call(name,a);
+        }
+        if let Some(ReadProfile::Role(reader)) = &self.profile && name != STATUS {
             return reader.call(name,a);
         }
         if let Some(ReadProfile::Boolean(reader)) = &self.profile && name != STATUS {
@@ -368,6 +374,7 @@ impl Server {
             if let Some(ReadProfile::Nested(reader)) = &self.profile {
                 status["nestedForm"] = reader.status();
             }
+            if let Some(ReadProfile::Role(reader)) = &self.profile {status["role"]=reader.status();}
             if let Some(ReadProfile::Boolean(reader)) = &self.profile {
                 status["booleanConstant"] = reader.status();
             }
@@ -523,6 +530,9 @@ impl ServerHandler for Server {
         if let Some(ReadProfile::Nested(reader)) = &self.profile && name != STATUS {
             return reader.tool(name);
         }
+        if let Some(ReadProfile::Role(reader)) = &self.profile && name != STATUS {
+            return reader.tool(name);
+        }
         if let Some(ReadProfile::Boolean(reader)) = &self.profile && name != STATUS {
             return reader.tool(name);
         }
@@ -623,6 +633,7 @@ impl ServerHandler for Server {
                 .chain(template::forms::TOOLS)
                 .chain(template::nested::TOOLS)
                 .chain(template::descriptor::TOOLS)
+                .chain([template::descriptor::role::APPLY])
                 .chain([template::descriptor::boolean::PREPARE])
                 .chain([template::descriptor::FINISH,template::descriptor::APPLY_SECTION,template::descriptor::APPLY_BOOLEAN])
                 .chain(template::resources::TOOLS)
@@ -782,6 +793,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
             (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--role-application" || s == "--review-role-application") {
+            (Some(ReadProfile::Role(Box::new(template::descriptor::role::Reader::open(&args)?))),None)
         } else if args.first().is_some_and(|s| s == "--boolean-constant-plan" || s == "--review-boolean-constant") {
             (Some(ReadProfile::Boolean(Box::new(template::descriptor::boolean::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--apply-descriptor-change" || s == "--review-descriptor-application"

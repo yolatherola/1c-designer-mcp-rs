@@ -1,0 +1,729 @@
+//! Explicit application and durable status for one closed, unbound role training fixture.
+mod xml;
+use super::*;
+use crate::{
+    owner::Process,
+    profile::{bounded, single_file},
+    session::{after, database_id, environment, launch_in, persist_bytes},
+    storage::role::{Phase, Scope},
+};
+use std::{
+    fs::OpenOptions,
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, IntoRawHandle},
+        process::CommandExt,
+    },
+    process::{self, Command, Stdio},
+};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, FILETIME},
+    System::Threading::*,
+};
+pub(crate) const APPLY: &str = "apply_and_test_role";
+const OP: &str = "operation_status";
+const INVALID: &str = "ROLE_PROFILE";
+const UNSURE: &str = "ROLE_UNKNOWN";
+const OWNER: &str = "ROLE_OWNER";
+const DESC: &str = "Roles/FixtureReader.xml";
+const RIGHTS: &str = "Roles/FixtureReader/Ext/Rights.xml";
+const DENIED: &str = r#"{CommonModule.FixtureHooks.Module(8)}: Ошибка при вызове метода контекста (Execute): Недостаточно прав для работы с таблицей "Catalog.FixtureCatalog""#;
+fn hashes(pins: &Hashes) -> bool {
+    pins.len() == 2
+        && [DESC, RIGHTS]
+            .iter()
+            .all(|rel| pins.get(*rel).is_some_and(|p| hex(p, 64)))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Runtime {
+    version: String,
+    platform_exe: PathBuf,
+    com_connector_dll: PathBuf,
+    thin_client_exe: PathBuf,
+    hashes: Hashes,
+}
+impl Runtime {
+    fn verify(&self, g: &Grant, held: &mut Vec<File>) -> Check<()> {
+        let bin = self.platform_exe.parent().ok_or(INVALID)?;
+        need(
+            self.version == "8.3.18.1208"
+                && self.platform_exe == g.platform_exe
+                && self.platform_exe == bin.join("1cv8.exe")
+                && self.com_connector_dll == bin.join("comcntr.dll")
+                && self.thin_client_exe == bin.join("1cv8c.exe")
+                && self.hashes.get("1cv8.exe").map(String::as_str)
+                    == Some(crate::profile::PLATFORM)
+                && self.hashes.get("comcntr.dll").map(String::as_str)
+                    == Some("24b3c144abd072bea555adeffeece6f12eb2157fa914cacc80fc7f82b6dcb7df")
+                && self.hashes.contains_key("techsys.dll")
+                && self.hashes.len() <= 16,
+            INVALID,
+        )?;
+        for (name, pin) in &self.hashes {
+            need(
+                name.len() <= 64
+                    && !name.starts_with('.')
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    && (name.ends_with(".dll") || name.ends_with(".exe"))
+                    && hex(pin, 64),
+                INVALID,
+            )?;
+            locked(&bin.join(name), pin, 64 * 1024 * 1024, held)?;
+        }
+        Ok(())
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Grant {
+    schema_version: u8,
+    runtime_sha256: String,
+    baseline: Hashes,
+    candidate: Hashes,
+    saved: Hashes,
+    resources: Scope,
+    root: PathBuf,
+    operation_id: String,
+    database_id: [u64; 2],
+    pid: u32,
+    birth: String,
+    ticket_sha256: String,
+    artificial: bool,
+    object_uuid: String,
+    package_sha256: String,
+    allow_load: bool,
+    allow_update: bool,
+    allow_read_users: bool,
+    worker_sha256: String,
+    platform_exe: PathBuf,
+}
+pub(crate) struct Reader {
+    g: Grant,
+    pin: String,
+    review: bool,
+    busy: Mutex<()>,
+}
+fn bytes(v: &Value) -> Check<Vec<u8>> {
+    serde_json::to_vec(v).map_err(|_| UNSURE)
+}
+fn read(p: &Path) -> Check<Value> {
+    serde_json::from_slice(&bounded(p, LIMIT)?).map_err(|_| UNSURE)
+}
+fn write(p: &Path, v: &Value) -> Check<String> {
+    persist_bytes(p, &bytes(v)?)
+}
+fn birth(h: windows_sys::Win32::Foundation::HANDLE) -> Check<u64> {
+    let mut t = [FILETIME::default(); 4];
+    need(
+        unsafe { GetProcessTimes(h, &mut t[0], &mut t[1], &mut t[2], &mut t[3]) } != 0,
+        OWNER,
+    )?;
+    Ok((t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64)
+}
+impl Reader {
+    pub(crate) fn open(args: &[OsString]) -> Check<Self> {
+        need(
+            args.len() == 6 && args[2] == "--sha256" && args[4] == "--worker-sha256",
+            INVALID,
+        )?;
+        let review = args[0] == "--review-role-application";
+        need(review || args[0] == "--role-application", INVALID)?;
+        let path = PathBuf::from(&args[1]);
+        let pin = args[3]
+            .to_str()
+            .filter(|s| hex(s, 64))
+            .ok_or(INVALID)?
+            .to_string();
+        let g: Grant = serde_json::from_slice(&pinned(&path, &pin, LIMIT)?).map_err(|_| INVALID)?;
+        need(
+            g.schema_version == 1
+                && g.root
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|s| s == "role-application")
+                && g.root
+                    .to_str()
+                    .is_some_and(|s| s.len() <= 164 && !s.contains(['"', ';', '%', '\n', '\r']))
+                && g.platform_exe
+                    .to_str()
+                    .is_some_and(|s| !s.contains(['"', ';', '%', '\n', '\r']))
+                && g.root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| hex(s, 32))
+                && path == g.root.join("grant.json")
+                && g.artificial
+                && hex(&g.operation_id, 32)
+                && g.pid != 0
+                && hex(&g.worker_sha256, 64)
+                && args[5].to_str() == Some(g.worker_sha256.as_str())
+                && hex(&g.runtime_sha256, 64)
+                && g.operation_id != "0".repeat(32)
+                && !g.database_id.contains(&0)
+                && hex(&g.birth, 16)
+                && hex(&g.ticket_sha256, 64)
+                && hashes(&g.baseline)
+                && hashes(&g.saved)
+                && hashes(&g.candidate)
+                && g.baseline[DESC] == g.saved[DESC]
+                && g.baseline[RIGHTS] != g.saved[RIGHTS]
+                && g.package_sha256 == sha256(&bytes(&json!(g.candidate))?)
+                && g.allow_load
+                && g.allow_update
+                && g.allow_read_users,
+            INVALID,
+        )?;
+        g.resources.validate(&g.object_uuid)?;
+        Ok(Self {
+            g,
+            pin,
+            review,
+            busy: Mutex::new(()),
+        })
+    }
+    fn dir(&self) -> PathBuf {
+        self.g.root.join("role-operation")
+    }
+    pub(crate) fn primary(&self) -> &'static str {
+        if self.review { OP } else { APPLY }
+    }
+    pub(crate) fn status(&self) -> Value {
+        json!({"operationId":self.g.operation_id,"reviewOnly":self.review,"automaticRetry":false,"repository":false})
+    }
+    fn args(&self, key: &str) -> Option<Value> {
+        match key {
+            OP => Some(json!({"operationId":self.g.operation_id})),
+            APPLY if !self.review => Some(
+                json!({"objectUuid":self.g.object_uuid,"expectedPackageSha256":self.g.package_sha256,"nocache":true}),
+            ),
+            _ => None,
+        }
+    }
+    pub(crate) fn tool(&self, key: &str) -> Option<Tool> {
+        let fields = self.args(key)?;
+        let props = fields
+            .as_object()?
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    json!({"type":if v.is_string(){"string"}else{"boolean"},"const":v}),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let schema = json!({"type":"object","properties":props,"required":props.keys().collect::<Vec<_>>(),"additionalProperties":false});
+        let (name, help) = if key == OP {
+            (OP, "Verify the sealed role receipt without starting 1C.")
+        } else {
+            (
+                APPLY,
+                "Apply one prepared role to the authorized training FileDB and check two users.",
+            )
+        };
+        Some(
+            Tool::new(name, help, schema.as_object()?.clone()).with_annotations(
+                ToolAnnotations::new()
+                    .read_only(key == OP)
+                    .idempotent(key == OP)
+                    .destructive(key == APPLY)
+                    .open_world(false),
+            ),
+        )
+    }
+    fn intent(&self) -> Value {
+        json!({"operationId":self.g.operation_id,"authority":self.pin,"databaseId":self.g.database_id,
+        "package":self.g.package_sha256,"worker":self.g.worker_sha256,"automaticRetry":false,"request":self.args(APPLY).unwrap_or_else(||
+            json!({"objectUuid":self.g.object_uuid,"expectedPackageSha256":self.g.package_sha256,"nocache":true}))})
+    }
+    fn inputs(&self, held: &mut Vec<File>) -> Check<()> {
+        let r = &self.g.root;
+        locked(&r.join("grant.json"), &self.pin, LIMIT, held)?;
+        let g = &self.g;
+        locked(&r.join("runtime.json"), &g.runtime_sha256, LIMIT, held)?;
+        for (name, pins) in [
+            ("candidate", &g.candidate),
+            ("baseline", &g.baseline),
+            ("saved", &g.saved),
+        ] {
+            let files = load_exact(&r.join(name), pins, held)?;
+            xml::check(&files, &g.object_uuid, name != "baseline")?;
+        }
+        for (name, data) in [
+            ("read.txt", "\u{feff}Role.FixtureReader\r\n"),
+            (
+                "load.txt",
+                "\u{feff}Roles/FixtureReader.xml\r\nRoles/FixtureReader/Ext/Rights.xml\r\n",
+            ),
+        ] {
+            locked(&r.join(name), &sha256(data.as_bytes()), LIMIT, held)?;
+        }
+        Ok(())
+    }
+    fn review(&self) -> Check<Value> {
+        let d = self.dir();
+        let mut held = Vec::new();
+        self.inputs(&mut held)?;
+        need(read(&d.join("intent.json"))? == self.intent(), UNSURE)?;
+        let pin = String::from_utf8(bounded(&d.join("seal"), 64)?).map_err(|_| UNSURE)?;
+        let proof = locked(&d.join("verified.json"), &pin, LIMIT, &mut held)?;
+        let mut v: Value = serde_json::from_slice(&proof).map_err(|_| UNSURE)?;
+        let actual = self.evidence(&mut held)?;
+        need(v == actual, UNSURE)?;
+        v["receiptSha256"] = json!(pin);
+        Ok(v)
+    }
+    fn execute(&self, key: &str, args: Value) -> Check<Value> {
+        need(self.args(key).is_some_and(|a| a == args), "ROLE_ARGUMENTS")?;
+        let _one = self.busy.try_lock().map_err(|_| "ROLE_BUSY")?;
+        let dir = self.dir();
+        if exists(&dir).map_err(|_| UNSURE)?
+            || exists(&self.g.root.join("role.claim")).map_err(|_| UNSURE)?
+        {
+            return self.review().map_err(|_| UNSURE);
+        }
+        if key == OP {
+            return Ok(
+                json!({"operationId":self.g.operation_id,"state":"NotStarted","automaticRetry":false}),
+            );
+        }
+        let mut job = Job::open(self)?;
+        persist_bytes(&self.g.root.join("role.claim"), self.pin.as_bytes()).map_err(|_| UNSURE)?;
+        fs::create_dir(&dir).map_err(|_| UNSURE)?;
+        job.apply().map_err(|_| UNSURE)?;
+        self.review().map_err(|_| UNSURE)
+    }
+    pub(crate) fn call(&self, key: &str, args: Value) -> Result<Value, Value> {
+        self.execute(key, args).map_err(|code| {
+            json!({"code":code,"operationId":self.g.operation_id,
+            "writeAuthorized":false,"state":if code==UNSURE{"Unknown"}else{"Refused"},"automaticRetry":false})
+        })
+    }
+}
+
+struct Job<'a> {
+    reader: &'a Reader,
+    live: Process,
+    held: Vec<File>,
+    dir: PathBuf,
+}
+impl<'a> Job<'a> {
+    fn open(r: &'a Reader) -> Check<Self> {
+        let g = &r.g;
+        let ticket = std::env::var("DESIGNER_ROLE_FIXTURE_TICKET").map_err(|_| OWNER)?;
+        need(
+            hex(&ticket, 32) && sha256(ticket.as_bytes()) == g.ticket_sha256,
+            OWNER,
+        )?;
+        let live = Process::open(g.pid, &g.birth, None).map_err(|_| OWNER)?;
+        environment::check_private()?;
+        let mut held = vec![directory(&g.root)?, directory(&g.root.join("database"))?];
+        r.inputs(&mut held)?;
+        for name in ["allowed", "denied"] {
+            let slot = g.root.join(name);
+            load_exact(
+                &slot,
+                &Hashes::from([("worker.exe".into(), g.worker_sha256.clone())]),
+                &mut held,
+            )?;
+        }
+        let rt: Runtime = serde_json::from_slice(&pinned(
+            &g.root.join("runtime.json"),
+            &g.runtime_sha256,
+            LIMIT,
+        )?)
+        .map_err(|_| INVALID)?;
+        rt.verify(g, &mut held)?;
+        let image = crate::platform::pilot_image(&g.platform_exe)?;
+        locked(
+            &g.platform_exe,
+            &sha256(&image),
+            image.len() as u64,
+            &mut held,
+        )?;
+        let mut job = Self {
+            reader: r,
+            live,
+            held,
+            dir: r.dir(),
+        };
+        job.check(Phase::Before)?;
+        Ok(job)
+    }
+    fn check(&mut self, phase: Phase) -> Check<()> {
+        self.live.verify()?;
+        let g = &self.reader.g;
+        need(!exists(&g.root.join("repository"))?, OWNER)?;
+        let path = g.root.join("database/1Cv8.1CD");
+        local(&path)?;
+        let mut f = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .map_err(|_| "ROLE_BUSY")?;
+        single_file(&f)?;
+        need(database_id(&f)? == g.database_id, OWNER)?;
+        g.resources.inspect(&mut f, &g.object_uuid, phase)?;
+        need(unsafe { CloseHandle(f.into_raw_handle()) } != 0, UNSURE)
+    }
+    fn note(&mut self, name: &str, v: Value) -> Check<()> {
+        let path = self.dir.join(format!("{name}.json"));
+        let pin = write(&path, &v)?;
+        locked(&path, &pin, LIMIT, &mut self.held)?;
+        Ok(())
+    }
+    fn designer(&mut self, label: &str, phase: Phase, action: &str, next: Phase) -> Check<()> {
+        let r = self.reader;
+        let root = &r.g.root;
+        let string = |path: PathBuf| path.to_str().map(str::to_string).ok_or(INVALID);
+        let mut args = vec![
+            "DESIGNER".into(),
+            "/F".into(),
+            string(root.join("database"))?,
+            "/N".into(),
+            "FixtureAdmin".into(),
+        ];
+        let dest = self.dir.join(label);
+        let load = action == "load";
+        if action == "update" {
+            args.extend([
+                "/UpdateDBCfg".into(),
+                "-Dynamic-".into(),
+                "-WarningsAsErrors".into(),
+            ]);
+        } else {
+            if !load {
+                fs::create_dir(&dest).map_err(|_| UNSURE)?;
+            }
+            args.extend([
+                if load {
+                    "/LoadConfigFromFiles"
+                } else {
+                    "/DumpConfigToFiles"
+                }
+                .into(),
+                string(if load {
+                    root.join("candidate")
+                } else {
+                    dest.clone()
+                })?,
+                "-Format".into(),
+                "Hierarchical".into(),
+                "-ListFile".into(),
+                string(root.join(if load { "load.txt" } else { "read.txt" }))?,
+            ]);
+        }
+        args.extend([
+            "/UseHwLicenses+".into(),
+            "/DisableStartupDialogs".into(),
+            "/DisableStartupMessages".into(),
+            "/DisableUnrecoverableErrorMessage".into(),
+            "/Out".into(),
+            string(self.dir.join(format!("{label}.private.log")))?,
+        ]);
+        self.note(
+            &format!("{label}-intent"),
+            json!({"stage":label,"authority":r.pin,"automaticRetry":false}),
+        )?;
+        r.inputs(&mut self.held)?;
+        self.check(phase)?;
+        let (child, pid, birth) = launch_in(&r.g.platform_exe, &self.dir, &args, Some(&self.dir))?;
+        let info = json!({"pid":pid,"birth":birth,"stage":label});
+        self.note(&format!("{label}-process"), info.clone())?;
+        let mut code = 0;
+        let known = unsafe {
+            WaitForSingleObject(child.as_raw_handle(), 180000) == 0
+                && GetExitCodeProcess(child.as_raw_handle(), &mut code) != 0
+        };
+        let closed = unsafe { CloseHandle(child.into_raw_handle()) } != 0;
+        need(known && closed, UNSURE)?;
+        after::gone(&info)?;
+        self.note(
+            &format!("{label}-exit"),
+            json!({"stage":label,"code":code,"closed":closed}),
+        )?;
+        need(code == 0, UNSURE)?;
+        self.check(next)?;
+        if action == "read" {
+            load_exact(
+                &dest,
+                if label == "before" {
+                    &r.g.baseline
+                } else {
+                    &r.g.saved
+                },
+                &mut self.held,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn witness(&mut self, allowed: bool) -> Check<()> {
+        let r = self.reader;
+        let label = if allowed { "allowed" } else { "denied" };
+        let dir = r.g.root.join(label);
+        let profile = dir.join("profile");
+        let local = profile.join("AppData").join("Local");
+        let temp = local.join("Temp");
+        let roam = profile.join("AppData").join("Roaming");
+        let config = roam.join("1C/1CEStart");
+        for path in [
+            &profile,
+            &profile.join("AppData"),
+            &local,
+            &temp,
+            &roam,
+            &roam.join("1C"),
+            &config,
+        ] {
+            fs::create_dir(path).map_err(|_| UNSURE)?;
+            self.held.push(directory(path)?);
+        }
+        let data: Vec<u8> = "\u{FEFF}UseHWLicenses=1\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let cfg = config.join("1CEStart.cfg");
+        let pin = persist_bytes(&cfg, &data)?;
+        locked(&cfg, &pin, 1024, &mut self.held)?;
+        let pid = process::id();
+        let parent_birth = birth(unsafe { GetCurrentProcess() })?;
+        let job = dir.join("job.json");
+        let grant = r.job(allowed, pid, parent_birth)?;
+        let pin = write(&job, &grant)?;
+        locked(&job, &pin, LIMIT, &mut self.held)?;
+        let system = std::env::var("SYSTEMROOT").map_err(|_| OWNER)?;
+        let worker = dir.join("worker.exe");
+        let mut cmd = Command::new(&worker);
+        cmd.arg(&pin)
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                File::create_new(dir.join("worker.private.log")).map_err(|_| UNSURE)?,
+            ))
+            .env_clear()
+            .env("PATH", format!("{system}\\System32;{system}"))
+            .env("USERPROFILE", &profile)
+            .env("APPDATA", &roam)
+            .env("LOCALAPPDATA", &local)
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .env("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false")
+            .creation_flags(CREATE_NO_WINDOW);
+        for k in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PROGRAMDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "SYSTEMDRIVE",
+            "COMPUTERNAME",
+            "USERNAME",
+            "USERDOMAIN",
+        ] {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        self.check(Phase::Applied)?;
+        let child = cmd.spawn().map_err(|_| UNSURE)?;
+        let child_pid = child.id();
+        let start = birth(child.as_raw_handle())?;
+        let info = json!({"pid":child_pid,"birth":format!("{start:016x}"),"stage":label,
+            "server":pid,"serverBirth":parent_birth,"request":pin});
+        self.note(&format!("{label}-process"), info.clone())?;
+        let mut code = 0;
+        let known = unsafe {
+            WaitForSingleObject(child.as_raw_handle(), 90000) == 0
+                && GetExitCodeProcess(child.as_raw_handle(), &mut code) != 0
+        };
+        let closed = unsafe { CloseHandle(child.into_raw_handle()) } != 0;
+        need(known && closed, UNSURE)?;
+        after::gone(&info)?;
+        self.note(
+            &format!("{label}-exit"),
+            json!({"stage":label,"closed":true,"code":code}),
+        )?;
+        need(code == 0, UNSURE)?;
+        self.check(Phase::Applied)?;
+        r.observe(allowed, &mut self.held)?;
+        Ok(())
+    }
+    fn apply(&mut self) -> Check<()> {
+        let r = self.reader;
+        self.held.push(directory(&self.dir)?);
+        self.note("intent", r.intent())?;
+        for leaf in ["local", "roaming", "temp"] {
+            let path = self.dir.join(leaf);
+            fs::create_dir(&path).map_err(|_| UNSURE)?;
+            self.held.push(directory(&path)?);
+        }
+        self.designer("before", Phase::Before, "read", Phase::Before)?;
+        self.designer("load", Phase::Before, "load", Phase::Loaded)?;
+        self.designer("saved", Phase::Loaded, "read", Phase::Loaded)?;
+        self.designer("update", Phase::Loaded, "update", Phase::Applied)?;
+        self.designer("final", Phase::Applied, "read", Phase::Applied)?;
+        self.witness(true)?;
+        self.witness(false)?;
+        let result = r.evidence(&mut self.held)?;
+        self.check(Phase::Applied)?;
+        let pin = write(&self.dir.join("verified.json"), &result)?;
+        persist_bytes(&self.dir.join("seal"), pin.as_bytes())?;
+        Ok(())
+    }
+}
+impl Reader {
+    fn job(&self, allowed: bool, pid: u32, birth: u64) -> Check<Value> {
+        Ok(
+            json!({"root":self.g.root,"allowed":allowed,"pid":pid,"birth":birth,"artificial":true,
+            "database":self.g.database_id,"worker":self.g.worker_sha256,"request":sha256(&bytes(&self.intent())?),
+            "operation":self.g.operation_id,"authority":self.pin,"runtime":self.g.runtime_sha256}),
+        )
+    }
+    fn observe(&self, allowed: bool, held: &mut Vec<File>) -> Check<Value> {
+        let (label, user, role, status, code, err) = if allowed {
+            (
+                "allowed",
+                "FixtureAllowed",
+                "FixtureReader",
+                "completed",
+                "ROLE01",
+                "",
+            )
+        } else {
+            (
+                "denied",
+                "FixtureDenied",
+                "FixtureBarred",
+                "platform-denied",
+                "",
+                DENIED,
+            )
+        };
+        let d = self.g.root.join(label);
+        let info = read(&self.dir().join(format!("{label}-process.json")))?;
+        let server = info["server"]
+            .as_u64()
+            .and_then(|i| u32::try_from(i).ok())
+            .ok_or(UNSURE)?;
+        let job = self.job(allowed, server, info["serverBirth"].as_u64().ok_or(UNSURE)?)?;
+        let pin = sha256(&bytes(&job)?);
+        need(info["request"] == pin, UNSURE)?;
+        locked(&d.join("job.json"), &pin, LIMIT, held)?;
+        locked(
+            &d.join("worker.exe"),
+            &self.g.worker_sha256,
+            4 * 1024 * 1024,
+            held,
+        )?;
+        let row = json!({"authenticatedUser":user,"role":role,"roleAvailable":true,"readRight":allowed,
+            "queryStatus":status,"selectedCode":code,"secondRow":false,"queryDiagnostic":err});
+        let pid = &info["pid"];
+        let expected = json!({"pid":pid,"request":pin,"operation":self.g.operation_id,"profileClosed":true,
+            "regFreeCom":true,"witness":row});
+        let result = sha256(&bytes(&expected)?);
+        locked(&d.join("result.json"), &result, LIMIT, held)?;
+        let nonce = read(&d.join("profile-intent.json"))?["value"]
+            .as_str()
+            .filter(|s| hex(s, 32))
+            .ok_or(UNSURE)?
+            .to_owned();
+        for (event, value) in [
+            ("intent", pin.as_str()),
+            ("profile-intent", &nonce),
+            ("profile-verified", &nonce),
+            ("profile-closed", &nonce),
+            ("com-closed", "released"),
+            ("query-intent", user),
+            ("verified", &result),
+        ] {
+            let hash = sha256(&bytes(&json!({"event":event,"pid":pid,"value":value}))?);
+            locked(&d.join(format!("{event}.json")), &hash, LIMIT, held)?;
+        }
+        Ok(json!({"resultSha256":result,"profileNonce":nonce,"witness":row}))
+    }
+    fn evidence(&self, held: &mut Vec<File>) -> Check<Value> {
+        let d = self.dir();
+        locked(
+            &self.g.root.join("role.claim"),
+            &sha256(self.pin.as_bytes()),
+            64,
+            held,
+        )?;
+        locked(
+            &d.join("intent.json"),
+            &sha256(&bytes(&self.intent())?),
+            LIMIT,
+            held,
+        )?;
+        let mut journal = Hashes::new();
+        let mut last = None;
+        for stage in [
+            "before", "load", "saved", "update", "final", "allowed", "denied",
+        ] {
+            let task = matches!(stage, "allowed" | "denied");
+            for suffix in ["intent", "process", "exit"] {
+                if task && suffix == "intent" {
+                    continue;
+                }
+                let name = format!("{stage}-{suffix}.json");
+                let path = d.join(&name);
+                let value = read(&path)?;
+                let pin = sha256(&bytes(&value)?);
+                locked(&path, &pin, LIMIT, held)?;
+                journal.insert(name, pin);
+                match suffix {
+                    "intent" => need(
+                        value == json!({"stage":stage,"authority":self.pin,"automaticRetry":false}),
+                        UNSURE,
+                    )?,
+                    "exit" => need(
+                        value == json!({"stage":stage,"code":0,"closed":true}),
+                        UNSURE,
+                    )?,
+                    _ => {
+                        let time = value["birth"]
+                            .as_str()
+                            .filter(|s| hex(s, 16))
+                            .ok_or(UNSURE)?;
+                        need(
+                            value["stage"] == stage
+                                && value["pid"]
+                                    .as_u64()
+                                    .is_some_and(|p| p > 0 && p <= u32::MAX as u64)
+                                && last.as_ref().is_none_or(|t: &String| t.as_str() < time),
+                            UNSURE,
+                        )?;
+                        last = Some(time.to_owned());
+                    }
+                }
+            }
+        }
+        for label in ["before", "saved", "final"] {
+            load_exact(
+                &d.join(label),
+                if label == "before" {
+                    &self.g.baseline
+                } else {
+                    &self.g.saved
+                },
+                held,
+            )?;
+        }
+        let a = self.observe(true, held)?;
+        let b = self.observe(false, held)?;
+        need(a["profileNonce"] != b["profileNonce"], UNSURE)?;
+        Ok(
+            json!({"state":"Succeeded","status":"passed","code":"METADATA_WITNESS_PASSED",
+            "operationId":self.g.operation_id,"resultKnown":true,"automaticRetry":false,
+            "objectUuid":self.g.object_uuid,"objectName":"Role.FixtureReader","packageSha256":self.g.package_sha256,
+            "databaseId":self.g.database_id,"authoritySha256":self.pin,"journal":journal,
+            "verifiedFiles":self.g.saved,"proof":{"sameAction":"read-known-catalog-row","users":[a,b]},
+            "targetedObjects":1,"fullExports":0,"repository":false,"writeAuthorized":false}),
+        )
+    }
+}

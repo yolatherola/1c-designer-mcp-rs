@@ -34,6 +34,8 @@ Use `--managed-forms <profile.json> --sha256 <profile-sha256>` with two pinned l
 
 ## Explore BSL context and XML templates offline
 
+Run `cargo test --release --locked role` in the component directory to check the [role restrictions](components/designer-mcp-rs/README.md#проверка-прав-двух-учебных-пользователей) without 1C. Applying a single catalog read permission and testing the same query as two users requires a separate 8.3.18.1208 x86 training FileDB and a 32-bit Rust worker.
+
 With the corresponding profiles, `saved_search_symbols` and `saved_get_context` cover previously observed modules. For unsaved text, `live_get_editor_context` reports callers and callees within one editor snapshot. Ambiguous links stay unresolved. Configuration-wide indexing is still planned. Syntax checking requires an optional external analyzer.
 
 For a unique exported method in a common module, add an optional `incoming` object to `saved_get_context` or `live_get_context`. Supply `qualifier` (the name before the dot), `expected_sha256` (the target's `source_sha256`) and `revision` (saved revision or live `capture_version`). The search looks for qualified calls in other fresh observations of that same binding. It never combines saved and live sources. A name match is a candidate since a variable can have the same name as a module. Check `omitted_modules`, `valid_until` and `truncated` before relying on an empty or partial result.

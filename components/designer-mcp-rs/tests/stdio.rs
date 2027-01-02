@@ -9,6 +9,8 @@ mod nested;
 mod descriptor;
 #[path = "stdio/boolean.rs"]
 mod boolean;
+#[path = "stdio/role.rs"]
+mod role;
 #[path = "stdio/resources.rs"]
 mod resources;
 #[path = "stdio/templates.rs"]

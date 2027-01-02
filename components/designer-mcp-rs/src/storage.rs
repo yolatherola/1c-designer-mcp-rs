@@ -682,3 +682,5 @@ pub(crate) fn selected_source<R: Read + Seek>(
     }
     Ok(result)
 }
+
+pub(crate) mod role;

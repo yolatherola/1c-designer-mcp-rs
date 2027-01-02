@@ -339,3 +339,5 @@ impl Reader {
             "writeAuthorized":false,"captureAuthorized":false,"configurationWrites":0}))
     }
 }
+
+pub(crate) mod role;
