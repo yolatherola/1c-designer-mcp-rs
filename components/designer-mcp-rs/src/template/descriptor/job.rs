@@ -4,7 +4,7 @@ use crate::{
     owner::Process,
     profile::{bounded,single_file,with_held},
     session::{after,database_id,environment,launch_in,persist_bytes},
-    storage::repository::descriptor::{Scope,Phase},
+    storage::repository::descriptor::{Scope,Phase,Ownership},
 };
 use std::{fs::{self,OpenOptions},os::windows::{fs::OpenOptionsExt,io::{AsRawHandle,IntoRawHandle}},path::Path};
 use windows_sys::Win32::{
@@ -86,7 +86,7 @@ impl<'a> Job<'a> {
         for path in [root.clone(),root.join("database"),root.join("peer"),root.join("repository")] {
             held.push(directory(&path)?);
         }
-        locked(&root.join("grant.json"),&authority.pin,LIMIT,&mut held)?;
+        locked(&authority.path(),&authority.pin,LIMIT,&mut held)?;
         locked(&reader.path,&reader.pin,LIMIT,&mut held)?;
         let status=reader.execute(STATUS,json!({"requestKey":reader.out.change}))
             .map_err(|_|"DESCRIPTOR_CANDIDATE_DRIFT")?;
@@ -140,6 +140,7 @@ impl<'a> Job<'a> {
             }
             dir=dir.join("finish");
         }
+        authority.check_prior(reader,&mut held)?;
         let mut job=Self{reader,authority,live,ticket,dir,finish,held,before,saved,source,
             observed:current["observation"].clone(),journal:Hashes::new()};
         job.inspect(if finish {Phase::Loaded}else{Phase::Before})?;
@@ -147,6 +148,10 @@ impl<'a> Job<'a> {
     }
 
     fn inspect(&mut self,phase:Phase)->Check<()> {
+        self.verify(phase,if self.authority.capture {Ownership::Free}else{Ownership::Held})
+    }
+
+    fn verify(&mut self,phase:Phase,ownership:Ownership)->Check<()> {
         self.live.verify()?;
         let g=&self.authority.g;
         let p=&self.reader.input;
@@ -163,7 +168,7 @@ impl<'a> Job<'a> {
                 need([database_id(db)?,database_id(other)?,database_id(repo)?]==g.files,OWNER)?;
                 Scope{root:&g.root_uuid,ids:&p.ids,neighbor:&g.neighbor,neighbor_id:&g.neighbor_uuid,
                     actors:&g.actors,captures:&g.captures,baseline:&g.baseline,
-                    modules:&self.authority.modules}.verify(db,other,repo,phase)
+                    modules:&self.authority.modules}.verify(db,other,repo,phase,ownership)
             })))?;
         if !self.observed.is_null(){
             need(self.observed["repositoryHeadSha256"]==observed["repositoryHeadSha256"]
@@ -198,7 +203,8 @@ impl<'a> Job<'a> {
         self.note(&format!("{name}-intent.json"),json!({"phase":name,"operationId":g.operation_id,
             "authoritySha256":self.authority.pin,"automaticRetry":false}))?;
         self.inspect(phase)?;
-        if matches!(name,"load"|"update") {
+        if matches!(name,"load"|"update"|"capture") {
+            need((name=="capture")==self.authority.capture,DENIED)?;
             if name=="load" {need(!self.finish && phase==Phase::Before,DENIED)?;}
             let p=&self.reader.input;
             exact(&p.source_root,&p.selected)?;
@@ -272,6 +278,21 @@ impl<'a> Job<'a> {
         }
         let p=&self.reader.input;
         let list=format!("\u{feff}{}\n",self.authority.selectors.join("\n"));
+        if self.authority.capture {
+            need(!self.finish && current["state"]=="NotStarted",DENIED)?;
+            let objects=capture::objects(&p.targets)?;
+            self.record("before.txt",list.as_bytes())?;
+            self.record("targets.xml",objects.as_bytes())?;
+            self.snapshot("baseline",Phase::Before)?;
+            self.compare("initial",Phase::Before)?;
+            self.command("capture",Phase::Before,vec!["/ConfigurationRepositoryLock".into(),
+                "-Objects".into(),self.file("targets.xml")?])?;
+            self.verify(Phase::Before,Ownership::Acquired)?;
+            return Ok(json!({"state":"Succeeded","captureObjects":p.targets,"captureOwnerSha256":self.authority.g.actors[0],
+                "journal":self.journal,"observation":self.observed,"verifiedFiles":self.before,
+                "databaseApplied":false,"configurationWrites":0,"captureReleased":false,
+                "childrenUnchanged":true,"recursive":false,"fullExports":0}));
+        }
         self.record("after.txt",list.as_bytes())?;
         if !self.finish {
             self.record("before.txt",list.as_bytes())?;

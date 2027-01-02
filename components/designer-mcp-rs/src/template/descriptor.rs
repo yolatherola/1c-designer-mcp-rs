@@ -1,4 +1,4 @@
-//! A pinned request permits one local bundle, never a configuration write.
+//! Sealed local preparation and separate capabilities for capture or application.
 use super::{SIZE,hex,valid_name,uuid,pinned,locked,output,local};
 use crate::{resource::{Check,need},session::prepare::directory,placement::xml::descriptor as xml};
 use designer_mcp::sha256;
@@ -10,6 +10,7 @@ use std::{collections::{BTreeMap,BTreeSet},ffi::OsString,fs::{self,File},path::{
 mod native;
 mod apply;
 mod job;
+mod capture;
 pub(crate) use apply::FINISH;
 type Hashes=BTreeMap<String,String>;
 type Files=BTreeMap<String,Vec<u8>>;
@@ -183,7 +184,7 @@ impl Reader {
     }
 
     pub fn primary(&self)->&'static str {
-        if let Some(a)=&self.application{return if a.review {STATUS} else {apply::APPLY};}
+        if let Some(a)=&self.application{return if a.review {STATUS} else if a.capture {capture::LOCK} else {apply::APPLY};}
         self.preparation()
     }
 

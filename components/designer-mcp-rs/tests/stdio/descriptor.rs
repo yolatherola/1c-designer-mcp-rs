@@ -399,3 +399,92 @@ fn invalid_authorities_and_unsafe_paths_refused_on_open(){
         assert_eq!(fs::read_dir(f.dir.join("out")).unwrap().count(),0);
     }
 }
+
+const CAPTURE:&str="capture_repository_object";
+const REQUIRE:&str="capture_requirements";
+
+impl Application {
+    fn capture(&self,review:bool)->Command {
+        let path=self.root.join("capture.json");
+        let mut grant=self.grant.clone();
+        grant["allowCapture"]=json!(true);
+        grant["allowLoad"]=json!(false);
+        grant["allowUpdate"]=json!(false);
+        let bytes=serde_json::to_vec(&grant).unwrap();
+        fs::write(&path,&bytes).unwrap();
+        let mut cmd=command();
+        cmd.arg(if review {"--review-descriptor-capture"}else{"--capture-descriptor-change"})
+            .arg(path).args(["--sha256",&hash(&bytes)]);
+        cmd
+    }
+
+    fn lock_args(&self)->Value {
+        json!({"requestKey":REQUEST,"candidateId":KEY,"fingerprint":self.grant["bundleSha256"],
+            "objects":self._fixture.profile["input"]["targets"],"confirmedCapturePermission":true})
+    }
+}
+
+#[test]
+fn capture_is_an_exact_independent_permission() {
+    for index in 0..3 {
+        let a=Application::new(index,false);
+        for review in [false,true] {
+            let mut c=Client::start(&mut a.capture(review));
+            let tools=c.rpc("tools/list",json!({}));
+            for name in [CAPTURE,REQUIRE,APPLY,FINISH,OP,STATUS] {
+                let tool=tools["result"]["tools"].as_array().unwrap().iter().find(|t|t["name"]==name);
+                assert_eq!(tool.is_some(),matches!(name,OP|STATUS) || !review && matches!(name,CAPTURE|REQUIRE),"{name}");
+                if let Some(t)=tool {
+                    assert_eq!(t["annotations"]["readOnlyHint"],name!=CAPTURE);
+                    assert_eq!(t["annotations"]["destructiveHint"],name==CAPTURE);
+                }
+            }
+            if !review {
+                let mut extra=a.lock_args()["objects"].clone();
+                extra.as_array_mut().unwrap().push(json!("Document.Peer"));
+                for (key,value) in [("objects",extra),("objects",json!([])),("recursive",json!(true)),
+                    ("confirmedCapturePermission",json!(false)),("force",json!(false)),("confirmedDeployPermission",json!(true)),
+                    ("candidateId",json!(REQUEST)),("requestKey",json!(KEY)),("fingerprint",json!("f".repeat(64)))] {
+                    let mut args=a.lock_args();
+                    args[key]=value;
+                    assert_eq!(c.call(CAPTURE,args,true)["code"],"DESCRIPTOR_PERMISSION");
+                }
+                let check=json!({"candidateId":KEY,"fingerprint":a.grant["bundleSha256"]});
+                assert_eq!(c.call(REQUIRE,check,true)["code"],"DESCRIPTOR_OWNER");
+                assert_eq!(c.call(CAPTURE,a.lock_args(),true)["code"],"DESCRIPTOR_OWNER");
+            }
+            assert_eq!(c.call(OP,json!({"operationId":REQUEST}),false)["state"],"NotStarted");
+            c.finish();
+            assert!(!a.root.join("descriptor-capture.intent").exists());
+        }
+    }
+}
+
+#[test]
+fn lost_capture_intent_or_missing_receipt_never_allows_replay() {
+    for file in ["descriptor-capture.intent","descriptor-capture.receipt","descriptor-capture"] {
+        let a=Application::new(1,false);
+        let slot=a.root.join(file);
+        if file=="descriptor-capture" {fs::create_dir(&slot).unwrap();} else {fs::write(&slot,"partial").unwrap();}
+        for review in [true,false] {
+            let mut c=Client::start(&mut a.capture(review));
+            let row=c.call(OP,json!({"operationId":REQUEST}),true);
+            assert_eq!(row["state"],"Unknown");
+            assert_eq!(row["automaticRetry"],false);
+            if !review {assert_eq!(c.call(CAPTURE,a.lock_args(),true),row);}
+            c.finish();
+        }
+        assert!(!a.root.join("descriptor-load.intent").exists());
+    }
+}
+
+#[test]
+fn mixed_capture_and_application_grants_are_rejected() {
+    let a=Application::new(0,true);
+    assert!(!a.capture(false).output().unwrap().status.success());
+    let mut a=Application::new(1,false);
+    a.grant["allowCapture"]=json!(true);
+    assert!(!a.command(false).output().unwrap().status.success());
+    a.grant["captureReceipt"]=json!("f".repeat(64));
+    assert!(!a.capture(true).output().unwrap().status.success());
+}

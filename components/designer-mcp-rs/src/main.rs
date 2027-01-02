@@ -758,7 +758,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
             (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
-        } else if args.first().is_some_and(|s| s == "--apply-descriptor-change" || s == "--review-descriptor-application") {
+        } else if args.first().is_some_and(|s| s == "--apply-descriptor-change" || s == "--review-descriptor-application"
+            || s == "--capture-descriptor-change" || s == "--review-descriptor-capture") {
             (Some(ReadProfile::Descriptor(Box::new(template::descriptor::Reader::application(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--descriptor-change" || s == "--review-descriptor-change") {
             (Some(ReadProfile::Descriptor(Box::new(template::descriptor::Reader::open(&args)?))), None)

@@ -30,6 +30,9 @@ pub(super) struct Grant {
     pub actors:[String;2],
     pub captures:Hashes,
     pub baseline:Hashes,
+    #[serde(default)]
+    pub allow_capture:bool,
+    pub capture_receipt:Option<String>,
     pub allow_load:bool,
     pub allow_update:bool,
     pub load_only:bool,
@@ -40,6 +43,7 @@ pub(super) struct Authority {
     pub pin:String,
     pub modules:Hashes,
     pub selectors:Vec<String>,
+    pub capture:bool,
     pub review:bool,
     gate:Mutex<()>,
 }
@@ -51,18 +55,23 @@ fn fingerprint(value:&Value)->Check<String>{
 impl Reader {
     pub fn application(args:&[OsString])->Check<Self>{
         need(args.len()==4 && args[2]=="--sha256",INVALID)?;
-        let review=args[0]=="--review-descriptor-application";
-        need(review || args[0]=="--apply-descriptor-change",INVALID)?;
+        let capture=args[0]=="--capture-descriptor-change" || args[0]=="--review-descriptor-capture";
+        let review=args[0]=="--review-descriptor-application" || args[0]=="--review-descriptor-capture";
+        need(review || capture || args[0]=="--apply-descriptor-change",INVALID)?;
         let path=PathBuf::from(&args[1]);
         let pin=args[3].to_str().filter(|s|hex(s,64)).ok_or(INVALID)?.to_owned();
         let g:Grant=serde_json::from_slice(&pinned(&path,&pin,LIMIT)?).map_err(|_|INVALID)?;
         let root=&g.root;
-        need(path==root.join("grant.json") && root.parent().and_then(Path::file_name)
+        let permit=if capture {"capture.json"}else{"grant.json"};
+        need(g.allow_capture==capture && g.allow_load!=capture && g.allow_update!=capture
+            && (!capture || (!g.load_only && g.capture_receipt.is_none()))
+            && g.capture_receipt.as_deref().is_none_or(|v|hex(v,64)),INVALID)?;
+        need(path==root.join(permit) && root.parent().and_then(Path::file_name)
             .is_some_and(|s|s=="descriptor-application")
             && root.file_name().and_then(|s|s.to_str()).is_some_and(|s|hex(s,32))
             && hex(&g.operation_id,32) && g.operation_id!="0".repeat(32)
             && hex(&g.owner_birth,16) && valid_name(&g.configuration)
-            && g.allow_load && g.allow_update && g.actors[0]!=g.actors[1]
+            && g.actors[0]!=g.actors[1]
             && g.files.iter().all(|id|!id.contains(&0)) && g.files.iter().collect::<BTreeSet<_>>().len()==3
             && matches!(g.stage.as_str(),"catalog"|"document"|"materials")
             && [&g.owner_sha256,&g.profile_sha256,&g.bundle_sha256].into_iter()
@@ -108,13 +117,15 @@ impl Reader {
             }
         }
         need(expected.iter().eq(g.baseline.keys()),INVALID)?;
-        reader.application=Some(Authority{g,pin,modules,selectors,review,gate:Mutex::new(())});
+        reader.application=Some(Authority{g,pin,modules,selectors,capture,review,gate:Mutex::new(())});
         Ok(reader)
     }
 }
 
 impl Authority {
     pub(super) fn status(&self)->Value {
+        if self.capture {return json!({"artificialFileDB":true,"captureOnly":true,"reviewOnly":self.review,
+            "automaticRetry":false,"configurationWrites":0,"repositoryCommit":false,"operationStatus":OP});}
         json!({"artificialFileDB":true,"captureRequired":true,"automaticRetry":false,
             "reviewOnly":self.review,"loadOnly":self.g.load_only,"repositoryCommit":false,"operationStatus":OP})
     }
@@ -123,7 +134,15 @@ impl Authority {
         let id=json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
         let hash=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
         let (key,help,props,read)=match name {
-            APPLY if !self.review=>(APPLY,"Load a sealed property change once in a closed training pair. Requires a verified capture.",
+            capture::REQUIRE if self.capture && !self.review=>(capture::REQUIRE,
+                "Verify the free parents, source, owner and neighbor in a closed training pair.",
+                json!({"candidateId":id,"fingerprint":hash}),true),
+            capture::LOCK if self.capture && !self.review=>(capture::LOCK,
+                "Capture only the verified free parents once. No children, load, update or commit.",
+                json!({"candidateId":id,"fingerprint":hash,"requestKey":id,
+                    "objects":{"type":"array","uniqueItems":true,"items":{"type":"string"},"minItems":1,"maxItems":6},
+                    "confirmedCapturePermission":{"type":"boolean","const":true}}),false),
+            APPLY if !self.capture && !self.review=>(APPLY,"Load a sealed property change once in a closed training pair. Requires a verified capture.",
                 json!({"requestKey":id,"candidateId":id,"fingerprint":hash,"confirmedOrdinaryMaintenanceWindow":{"const":true,"type":"boolean"},
                     "confirmedDeployPermission":{"const":true,"type":"boolean"},
                     "confirmedUpdatePermission":{"const":!self.g.load_only,"type":"boolean"}}),false),
@@ -139,7 +158,7 @@ impl Authority {
             ToolAnnotations::new().read_only(read).idempotent(read).destructive(!read).open_world(false)))
     }
 
-    pub(super) fn slot(&self)->PathBuf {self.g.root.join("descriptor-load")}
+    pub(super) fn slot(&self)->PathBuf {self.g.root.join(if self.capture {"descriptor-capture"}else{"descriptor-load"})}
 
     fn marker(&self,finish:bool)->Value {
         json!({"operationId":self.g.operation_id,"authoritySha256":self.pin,
@@ -160,7 +179,10 @@ impl Authority {
         let expected=match name {
             STATUS=>json!({"requestKey":key}),
             OP=>json!({"operationId":key}),
-            APPLY if !self.review=>json!({"requestKey":key,"candidateId":reader.out.change,
+            capture::REQUIRE if self.capture && !self.review=>json!({"candidateId":reader.out.change,"fingerprint":g.bundle_sha256}),
+            capture::LOCK if self.capture && !self.review=>json!({"requestKey":key,"candidateId":reader.out.change,
+                "fingerprint":g.bundle_sha256,"objects":reader.input.targets,"confirmedCapturePermission":true}),
+            APPLY if !self.capture && !self.review=>json!({"requestKey":key,"candidateId":reader.out.change,
                 "fingerprint":g.bundle_sha256,"confirmedOrdinaryMaintenanceWindow":true,
                 "confirmedDeployPermission":true,"confirmedUpdatePermission":!g.load_only}),
             FINISH if !self.review && g.load_only && a["loadedReceipt"].as_str().is_some_and(|v|hex(v,64))=>
@@ -168,6 +190,30 @@ impl Authority {
             _=>return Err(DENIED)
         };
         need(a==&expected,DENIED)
+    }
+
+    pub(super) fn check_journal(&self,dir:&Path,pins:&serde_json::Map<String,Value>,mut expected:BTreeSet<String>,steps:Vec<&str>)->Check<()> {
+        for step in steps {
+            for suffix in ["intent","process","exit"] {expected.insert(format!("{step}-{suffix}.json"));}
+            let read=|suffix:&str|->Check<Value>{
+                let name=format!("{step}-{suffix}.json");
+                let bytes=pinned(&dir.join(&name),pins.get(&name).and_then(Value::as_str).ok_or(UNSURE)?,LIMIT)?;
+                serde_json::from_slice(&bytes).map_err(|_|UNSURE)
+            };
+            need(read("exit")?==json!({"code":0,"closed":true,"phase":step})
+                && read("intent")?==json!({"phase":step,"operationId":self.g.operation_id,
+                    "authoritySha256":self.pin,"automaticRetry":false}),UNSURE)?;
+            let process=read("process")?;
+            need(process["phase"]==step && process["pid"].as_u64().is_some_and(|v|v>0)
+                && process["birth"].as_str().is_some_and(|v|hex(v,16)),UNSURE)?;
+        }
+        need(pins.len()==expected.len() && pins.keys().all(|k|expected.contains(k)),UNSURE)?;
+        for (file,pin) in pins {
+            need(file.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'.'|b'-'))
+                && !file.starts_with('.') && !file.ends_with('.'),UNSURE)?;
+            pinned(&dir.join(file),pin.as_str().ok_or(UNSURE)?,LIMIT)?;
+        }
+        Ok(())
     }
 
     fn result(&self,reader:&Reader,dir:&Path,state:&str)->Check<Value> {
@@ -216,21 +262,7 @@ impl Authority {
             steps.extend(["update","final","equal"]);
             expected.extend(["final-files.json".to_owned(),"equal.txt".into()]);
         }
-        for step in steps {
-            for suffix in ["intent","process","exit"] {expected.insert(format!("{step}-{suffix}.json"));}
-            let read=|suffix:&str|->Check<Value>{
-                let name=format!("{step}-{suffix}.json");
-                let bytes=pinned(&dir.join(&name),pins.get(&name).and_then(Value::as_str).ok_or(UNSURE)?,LIMIT)?;
-                serde_json::from_slice(&bytes).map_err(|_|UNSURE)
-            };
-            need(read("exit")?==json!({"code":0,"closed":true,"phase":step})
-                && read("intent")?==json!({"phase":step,"operationId":self.g.operation_id,
-                    "authoritySha256":self.pin,"automaticRetry":false}),UNSURE)?;
-            let process=read("process")?;
-            need(process["phase"]==step && process["pid"].as_u64().is_some_and(|v|v>0)
-                && process["birth"].as_str().is_some_and(|v|hex(v,16)),UNSURE)?;
-        }
-        need(pins.len()==expected.len() && pins.keys().all(|k|expected.contains(k)),UNSURE)?;
+        self.check_journal(dir,pins,expected,steps)?;
         let selected=format!("\u{feff}{}\n",self.selectors.join("\n"));
         let check=|name:&str,data:&[u8]|need(pins.get(name)==Some(&json!(sha256(data))),UNSURE);
         check("after.txt",selected.as_bytes())?;
@@ -249,21 +281,17 @@ impl Authority {
                 need(!exists(&dir.join(name))?,UNSURE)?;
             }
         }
-        for (file,pin) in pins {
-            need(file.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'.'|b'-'))
-                && !file.starts_with('.') && !file.ends_with('.'),UNSURE)?;
-            pinned(&dir.join(file),pin.as_str().ok_or(UNSURE)?,LIMIT)?;
-        }
         row["receiptSha256"]=json!(sha256(&data));
         Ok(row)
     }
 
-    fn observed(&self,reader:&Reader)->Check<Value> {
+    pub(super) fn observed(&self,reader:&Reader)->Check<Value> {
         let slot=self.slot();
         if !self.started(&slot,false)? {
             need(!exists(&slot.with_extension("receipt"))?,UNSURE)?;
             return Ok(json!({"state":"NotStarted","operationId":self.g.operation_id,"automaticRetry":false}));
         }
+        if self.capture {return self.captured(reader,&slot);}
         if self.g.load_only {
             let first=self.result(reader,&slot,"Loaded")?;
             let next=slot.join("finish");
@@ -281,9 +309,16 @@ impl Authority {
     fn execute(&self,reader:&Reader,name:&str,a:Value)->Check<Value>{
         let _one=self.gate.try_lock().map_err(|_|"DESCRIPTOR_BUSY")?;
         self.authorize(reader,name,&a)?;
-        pinned(&self.g.root.join("grant.json"),&self.pin,LIMIT)?;
+        pinned(&self.path(),&self.pin,LIMIT)?;
         let current=self.observed(reader).map_err(|_|UNSURE)?;
         if matches!(name,STATUS|OP) {return Ok(current);}
+        if name==capture::REQUIRE {
+            need(current["state"]=="NotStarted",DENIED)?;
+            let _verified=Job::open(reader,self,false,&current)?;
+            return Ok(json!({"state":"Ready","captureObjects":reader.input.targets,"recursive":false,
+                "candidateId":reader.out.change,"fingerprint":self.g.bundle_sha256,"captureAuthorized":false,
+                "configurationWrites":0,"automaticRetry":false}));
+        }
         let finish=name==FINISH;
         if finish {
             if current["state"]=="Succeeded" {

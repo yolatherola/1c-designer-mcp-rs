@@ -8,6 +8,9 @@ const LAYERS:&str="DESCRIPTOR_DB_DRIFT";
 const MODULE:&str="DESCRIPTOR_MODULE_DRIFT";
 type Hashes=BTreeMap<String,String>;
 
+#[derive(Clone,Copy,PartialEq)]
+pub(crate) enum Ownership { Held, Free, Acquired }
+
 pub(crate) struct Scope<'a>{
     pub root:&'a str,
     pub ids:&'a Hashes,
@@ -32,7 +35,7 @@ fn class(name:&str)->Check<&'static str>{
 }
 
 impl Scope<'_>{
-    pub(crate) fn verify<R:Read+Seek>(&self,db:&mut R,other:&mut R,repo:&mut R,phase:Phase)->Check<Value>{
+    pub(crate) fn verify<R:Read+Seek>(&self,db:&mut R,other:&mut R,repo:&mut R,phase:Phase,ownership:Ownership)->Check<Value>{
         let mut own=Source::new(db)?;
         let mut second=Source::new(other)?;
         let mut store=Source::new(repo)?;
@@ -46,25 +49,36 @@ impl Scope<'_>{
         let (head,stamp)=history::version_records(&mut store,None)?;
         need(head==1,"DESCRIPTOR_REPOSITORY_HEAD")?;
         let (rows,index)=object_index(&mut store)?;
+        need(phase==Phase::Before || ownership==Ownership::Held,CAPTURE)?;
+        let mut pins=Hashes::new();
         let mut confirm=|name:&str,id:&str,want:&str|->Check<()>{
             let target=Target{object_uuid:id.to_owned(),class_uuid:class(name)?.into(),version:1};
             let object_id=key(id)?;
             let pos=index.binary_search_by_key(&object_id,|x|x.0).map_err(|_|CAPTURE)?;
             let row=rows.read(&mut store,index[pos].1*66,66)?;
             let state=decode(&row,&target,actors)?;
-            need(state==want && self.captures.get(name)==Some(&hash(&row)),CAPTURE)?;
-            stamped(&row,state)
+            need(state==want,CAPTURE)?;
+            stamped(&row,state)?;
+            pins.insert(name.to_owned(),hash(&row));
+            // Only the owner fields and timestamp may differ from the pinned free row.
+            let mut initial=row;
+            if ownership==Ownership::Acquired && want=="owned" {
+                initial[39..].fill(0);
+            }
+            need(self.captures.get(name)==Some(&hash(&initial)),CAPTURE)
         };
         confirm(self.neighbor,self.neighbor_id,"foreign")?;
         for (name,id) in self.ids {
-            confirm(name,id,if name.contains(".Form."){"free"}else{"owned"})?;
+            confirm(name,id,if ownership==Ownership::Free || name.contains(".Form."){"free"}else{"owned"})?;
         }
         store.verify()?;
         second.verify()?;
         let proof=self.layers(&mut own,phase)?;
         own.verify()?;
         let changes=if phase==Phase::Before {Value::Null}else{json!(proof)};
-        Ok(json!({"repositoryHeadSha256":stamp,"resources":changes}))
+        let mut result=json!({"repositoryHeadSha256":stamp,"resources":changes});
+        if ownership!=Ownership::Held {result["captures"]=json!(pins);}
+        Ok(result)
     }
 
     fn layers<R:Read+Seek>(&self,s:&mut Source<R>,phase:Phase)->Check<Hashes>{

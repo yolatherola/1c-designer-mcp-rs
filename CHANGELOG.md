@@ -2,6 +2,11 @@
 
 ## 2027-01-02
 
+### Захват родителей / Parent capture
+
+- Добавлен отдельный захват родителей для трёх видов пакетов свойств на учебной паре. Сервер сверяет владельцев и сохранённый состав, сохраняет результат для чтения без 1С и требует квитанцию при загрузке.
+- Added a separate parent capture profile for the three property change packages on a training pair. The server verifies ownership and saved inputs, retains a result for offline inspection and requires the receipt for loading.
+
 ### Применение свойств объектов / Applying object property changes
 
 - Добавлены применение трёх видов пакетов и завершение обновления по квитанции. Проверены на закрытых учебных парах 8.3.18.1208 x86. В чистом клоне можно проверить отказы и обработку незавершённых операций без 1С.
