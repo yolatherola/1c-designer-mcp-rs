@@ -14,6 +14,7 @@ const MAX_SOURCE: usize = 262144;
 const ROW: usize = 301;
 const KEY: usize = 384;
 const INDEX: &str = "BYNAMENO_CONFIG";
+pub(crate) mod extension;
 pub(crate) mod repository;
 #[cfg(test)]
 mod checks {

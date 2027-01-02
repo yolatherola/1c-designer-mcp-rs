@@ -115,6 +115,12 @@ fn package(version: &str, body: &str, case: &str) -> (Vec<u8>, Value) {
     let module = format!(
         "{{1,{{12,{{3,{{1,0,{ID}}},\"Rates\",{{0}},\"\",0,0,{NIL},0}},0,1,0,0,0,0,0,0}},0}}"
     );
+    let module = if case == "lab" {
+        root = root.replace("Demo", "GapsCfe");
+        module.replace("Rates", "GapsCfeEffect")
+    } else {
+        module
+    };
     let inner = archive(&[
         ("text", body.as_bytes().to_vec()),
         ("info", b"{3,1,0,\"\",0}".to_vec()),
@@ -197,8 +203,107 @@ impl Drop for Lab {
         for path in ["A.cfe", "B.cfe", "owner.json", "grant.json"] {
             let _ = fs::remove_file(self.dir.join(path));
         }
+        let _ = fs::remove_file(self.dir.join("state.json"));
+        let _ = fs::remove_file(self.dir.join("database/1Cv8.1CD"));
+        let _ = fs::remove_dir(self.dir.join("database"));
         fs::remove_dir(&self.dir).unwrap();
     }
+}
+
+#[test]
+fn extension_state_has_no_write_surface_and_checks_the_file_before_parsing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const STATE: &str = "read_configuration_extension_state";
+    let mut lab = Lab::new();
+    let dir = lab.dir.join("database");
+    fs::create_dir(&dir).unwrap();
+    let db = dir.join("1Cv8.1CD");
+    fs::write(&db, b"not a database").unwrap();
+    let owner = json!({"root":lab.dir,"standId":lab.grant["standId"],"artificial":true,
+        "database":dir,"runtime":{"version":"8.3.18.1208"}})
+    .to_string();
+    fs::write(lab.dir.join("owner.json"), &owner).unwrap();
+    lab.grant["ownerSha256"] = json!(hash(owner.as_bytes()));
+    lab.grant["extensionName"] = json!("GapsCfe");
+    lab.grant["moduleName"] = json!("GapsCfeEffect");
+    for (side, file, version, n) in [
+        ("before", "A.cfe", "1.0.0", 1),
+        ("after", "B.cfe", "2.0.0", 2),
+    ] {
+        let body = format!("Function Rate()\n Return {n};\nEndFunction\n");
+        let (bytes, desc) = package(version, &body, "lab");
+        fs::write(lab.dir.join(file), bytes).unwrap();
+        lab.grant[side] = desc;
+    }
+    let mut cmp = Client::start(&mut lab.cmd());
+    let receipt = cmp.call(TOOL, json!({}), false);
+    cmp.finish();
+    let profile = json!({"schemaVersion":1,"root":lab.dir,"standId":lab.grant["standId"],
+        "platformVersion":"8.3.18.1208","ownerSha256":lab.grant["ownerSha256"],
+        "grantSha256":hash(lab.grant.to_string().as_bytes()),"comparisonSha256":receipt["comparisonSha256"],
+        "instanceUuid":DESC,"databaseId":["ffffffffffffffff","ffffffffffffffff"]});
+    let binding = lab.dir.join("state.json");
+    let start = |value: &Value| {
+        let body = value.to_string();
+        fs::write(&binding, &body).unwrap();
+        let mut cmd = command();
+        cmd.arg("--extension-state")
+            .arg(&binding)
+            .arg("--sha256")
+            .arg(hash(body.as_bytes()));
+        cmd
+    };
+    for (key, bad) in [
+        ("apply", json!(true)),
+        ("platformVersion", json!("8.3.27.1859")),
+        ("ownerSha256", json!("0".repeat(64))),
+        ("databaseId", json!([1, 2])),
+        ("instanceUuid", json!(ROOT)),
+    ] {
+        let mut wrong = profile.clone();
+        wrong[key] = bad;
+        assert!(!start(&wrong).output().unwrap().status.success(), "{key}");
+    }
+    let mut c = Client::start(&mut start(&profile));
+    let menu = c.rpc("tools/list", json!({}));
+    let tools = menu["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["name"], STATE);
+    assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        c.call("designer_status", json!({}), false)["extensionState"]["applyAuthorized"],
+        false
+    );
+    for args in [
+        json!({"state":"applied"}),
+        json!({"nocache":false}),
+        json!({"apply":true}),
+    ] {
+        assert_eq!(c.call(STATE, args, true)["code"], "CFE_ARGUMENTS_REJECTED");
+    }
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&db)
+        .unwrap();
+    assert_eq!(
+        c.call(STATE, json!({}), true)["code"],
+        "CFE_DATABASE_BUSY_OR_MISSING"
+    );
+    drop(held);
+    assert_eq!(
+        c.call(STATE, json!({"nocache":true}), true)["code"],
+        "CFE_LAB_IDENTITY"
+    );
+    for file in ["owner.json", "grant.json", "B.cfe", "state.json"] {
+        let path = lab.dir.join(file);
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, b"drift").unwrap();
+        assert_eq!(c.call(STATE, json!({}), true)["code"], "CFE_SOURCE_DRIFT");
+        fs::write(&path, bytes).unwrap();
+    }
+    c.finish();
+    assert_eq!(fs::read(&db).unwrap(), b"not a database");
 }
 
 #[test]

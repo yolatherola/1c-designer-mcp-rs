@@ -42,6 +42,7 @@ enum ReadProfile {
     Saved(Box<saved::Reader>),
     Clients(platform::Clients),
     Extension(Box<extension::Reader>),
+    ExtensionState(Box<storage::extension::Probe>),
     Layout(layout::Reader),
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
@@ -66,6 +67,7 @@ impl ReadProfile {
             Self::Saved(_) => saved::HEALTH,
             Self::Verified(_) => MODULE,
             Self::Extension(_) => extension::COMPARE,
+            Self::ExtensionState(_) => storage::extension::NAME,
             Self::Layout(_) => layout::INSPECT,
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
@@ -92,6 +94,7 @@ impl ReadProfile {
             Self::Saved(_) => Err("SAVED_SCOPE"),
             Self::Closed(p) => p.read(id),
             Self::Extension(_) => Err("CFE_ARGUMENTS_REJECTED"),
+            Self::ExtensionState(_) => Err("CFE_ARGUMENTS_REJECTED"),
             Self::Layout(_) => Err("FORM_LAYOUT_ARGUMENTS_OR_SOURCE_REJECTED"),
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
@@ -254,6 +257,11 @@ impl Server {
                 return reader.call(name, a).map_err(|code| json!({"code":code}));
             }
         }
+        if let Some(ReadProfile::ExtensionState(reader)) = &self.profile && name != STATUS {
+            return if name == storage::extension::NAME { reader.call(&a) } else { Err("CFE_ARGUMENTS_REJECTED") }
+                .map_err(|code| json!({"code":code,"status":"refused","resultKnown":true,
+                    "resourcesReleased":true,"automaticRetry":false}));
+        }
         if let Some(ReadProfile::Extension(reader)) = &self.profile {
             if name != STATUS {
                 return if name == extension::COMPARE { reader.call(&a) } else { Err("CFE_ARGUMENTS_REJECTED") }
@@ -372,6 +380,9 @@ impl Server {
             }
             if let Some(ReadProfile::Clients(clients)) = &self.profile {
                 status["clientPlatforms"] = clients.status();
+            }
+            if matches!(self.profile, Some(ReadProfile::ExtensionState(_))) {
+                status["extensionState"]=json!({"configured":true,"readOnly":true,"applyAuthorized":false});
             }
             if matches!(self.profile, Some(ReadProfile::Extension(_))) {
                 status["extensionComparison"] = json!({"configured":true,"offline":true,"applyAuthorized":false});
@@ -566,6 +577,9 @@ impl ServerHandler for Server {
                 return reader.tool(name);
             }
         }
+        if matches!(self.profile, Some(ReadProfile::ExtensionState(_))) && name != STATUS {
+            return (name == storage::extension::NAME).then(storage::extension::tool);
+        }
         if matches!(self.profile, Some(ReadProfile::Extension(_))) && name != STATUS {
             return (name == extension::COMPARE).then(extension::tool);
         }
@@ -644,7 +658,7 @@ impl ServerHandler for Server {
                 .chain([live_change::APPLY])
                 .chain([editor::COMPILE])
                 .chain(metadata::TOOLS)
-                .chain([extension::COMPARE])
+                .chain([extension::COMPARE,storage::extension::NAME])
                 .chain(layout::TOOLS)
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
@@ -836,6 +850,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (Some(ReadProfile::Head(Box::new(repository::head::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--report-placement") {
             (Some(ReadProfile::Placement(Box::new(placement::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--extension-state") {
+            (Some(ReadProfile::ExtensionState(Box::new(storage::extension::Probe::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--extension-compare") {
             (Some(ReadProfile::Extension(Box::new(extension::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--form-layout") {

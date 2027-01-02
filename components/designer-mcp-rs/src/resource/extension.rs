@@ -144,6 +144,11 @@ impl Reader {
         };
         Ok([read("A.cfe", &g.before)?, read("B.cfe", &g.after)?])
     }
+    pub(crate) fn state_inputs(&self) -> Check<[std::collections::BTreeMap<String, Vec<u8>>; 2]> {
+        let [a, b] = self.inputs()?;
+        Ok([container(&a, 4)?, container(&b, 4)?])
+    }
+
     pub fn call(&self, args: &Value) -> Check<Value> {
         need(
             args == &json!({}) || args == &json!({"nocache":true}),
@@ -219,7 +224,7 @@ fn inflate(bytes: &[u8]) -> Check<Vec<u8>> {
     Ok(out)
 }
 
-fn address(packed: &[u8]) -> Check<String> {
+pub(crate) fn stream_address(packed: &[u8]) -> Check<[u8; 20]> {
     let mut digest = [0u8; 20];
     // SAFETY: Both slices are live and bounded. This is the format's per-stream
     // address. Authorization always uses the independent whole-file SHA-256 pin.
@@ -235,7 +240,11 @@ fn address(packed: &[u8]) -> Check<String> {
         )
     };
     need(status == 0, INDEX)?;
-    Ok(STANDARD.encode(digest))
+    Ok(digest)
+}
+
+fn address(packed: &[u8]) -> Check<String> {
+    Ok(STANDARD.encode(stream_address(packed)?))
 }
 
 fn unpack(bytes: &[u8], g: &Grant, v: &Version) -> Check<Contents> {
