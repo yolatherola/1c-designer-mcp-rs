@@ -2,6 +2,8 @@
 
 ## 2027-01-02
 
+- Добавлено сравнение двух учебных CFE 8.3.18 с одним общим модулем. Команда `compare_configuration_extensions` проверяет внутренний индекс, версии и изменённые строки BSL без запуска платформы. Для [тестов](components/designer-mcp-rs/README.md#как-сравнить-два-расширения-без-запуска-1с) достаточно Rust на Windows x64. Установка расширений в этот режим не входит.
+
 - Added `apply_and_test_scheduled_job` for one synthetic predefined job on an isolated 8.3.18.1208 x86 FileDB. Two independent Rust readers check the counter before and after the thin client. The client observes one enabled job at a 15-second interval. Review uses the recorded result without launching 1C again.
 
 - Added a zero-based event subscription fixture with grant version 3. Its receipt includes the control and trigger observations, native command results and checked scope. Version 2 retains its original one-to-two counter check. The offline suite checks grant isolation. Live writes require a dedicated 8.3.18.1208 x86 training FileDB.

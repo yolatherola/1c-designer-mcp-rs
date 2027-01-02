@@ -207,12 +207,18 @@ pub fn module_name(data: &[u8], id: &str) -> Check<String> {
     Err("COMMON_MODULE_DESCRIPTOR")
 }
 
+pub(crate) mod extension;
+
 const END: usize = 0x7fffffff;
 pub(crate) fn pair(data: &[u8]) -> Check<BTreeMap<String, Vec<u8>>> {
+    container(data, 2)
+}
+
+fn container(data: &[u8], count: usize) -> Check<BTreeMap<String, Vec<u8>>> {
     need(
         word(data, 0, 4)? == END
             && word(data, 4, 4)? == 512
-            && matches!(word(data, 8, 4)?, 1 | 2)
+            && matches!((count, word(data, 8, 4)?), (2, 1 | 2) | (4, 4))
             && word(data, 12, 4)? == 0,
         "RESOURCE_HEADER",
     )?;
@@ -255,7 +261,7 @@ pub(crate) fn pair(data: &[u8]) -> Check<BTreeMap<String, Vec<u8>>> {
         Ok(out)
     };
     let toc = stream(16)?;
-    need(toc.len() == 24, "RESOURCE_TOC")?;
+    need(toc.len() == count * 12, "RESOURCE_TOC")?;
     let mut parts = BTreeMap::new();
     for entry in toc.chunks_exact(12) {
         need(word(entry, 8, 4)? == END, "RESOURCE_SENTINEL")?;

@@ -1,4 +1,6 @@
 //! Exercise the real child process without any language runtime on PATH.
+#[path = "stdio/extension.rs"]
+mod extension;
 #[path = "stdio/modules.rs"]
 mod modules;
 #[path = "stdio/forms.rs"]

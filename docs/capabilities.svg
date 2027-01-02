@@ -11,8 +11,8 @@
       <rect width="526" height="124" rx="15" fill="#f8faff"/>
       <rect x="20" y="21" width="64" height="64" rx="17" fill="#ffdc56"/>
       <g transform="translate(33 36)" fill="none" stroke="#513b0f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m13 8-9 9 9 9m15-18 9 9-9 9M24 3l-8 29"/></g>
-      <text x="104" y="39" font-size="28" font-weight="700" fill="#10223b">Код 1С · BSL</text>
-      <text x="104" y="74" font-size="24" fill="#314560">Найти в модуле обработчик<tspan x="104" dy="30">кнопки «Печать».</tspan></text>
+      <text x="104" y="39" font-size="28" font-weight="700" fill="#10223b">Код 1С · BSL и CFE</text>
+      <text x="104" y="74" font-size="24" fill="#314560">Найти обработчик кнопки.<tspan x="104" dy="30">Сравнить код расширения.</tspan></text>
     </g>
     <g transform="translate(568 64)">
       <rect width="526" height="124" rx="15" fill="#f8faff"/>

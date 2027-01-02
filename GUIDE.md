@@ -21,6 +21,7 @@
 | Задача | Команда MCP | Вход |
 |---|---|---|
 | Узнать возможности процесса | `designer_status` | Запуск без параметров |
+| [Сравнить две версии расширения](components/designer-mcp-rs/README.md#как-сравнить-два-расширения-без-запуска-1с) | `compare_configuration_extensions` | `--extension-compare`, два закреплённых учебных CFE 8.3.18 с одним общим модулем. Только чтение, без установки расширения |
 | Получить [список типов модулей, форм и XML-макетов](components/designer-mcp-rs/README.md#как-узнать-какие-пакеты-поддерживает-сборка) | `prepared_capabilities` с `{}` | Запуск с `--require-runtime-sha256 <sha256>` |
 | [Подготовить существующие управляемые формы](components/designer-mcp-rs/README.md#как-подготовить-существующие-управляемые-формы) | `prepare_form_change` или `prepare_form_batch_change` | Две закреплённые локальные копии, до 32 форм, без загрузки в базу |
 | Разобрать структуру формы | `inspect_form_layout` | Один Form.xml или Form.bin |

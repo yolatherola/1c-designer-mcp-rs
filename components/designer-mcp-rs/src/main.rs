@@ -18,6 +18,7 @@ mod storage;
 mod template;
 #[cfg(test)]
 mod tests;
+use resource::extension;
 use profile::Profile;
 use template::capabilities;
 use editor::live::change as live_change;
@@ -40,6 +41,7 @@ enum ReadProfile {
     LiveChange(Box<std::sync::Mutex<live_change::Session>>, bool),
     Saved(Box<saved::Reader>),
     Clients(platform::Clients),
+    Extension(Box<extension::Reader>),
     Layout(layout::Reader),
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
@@ -63,6 +65,7 @@ impl ReadProfile {
             Self::LiveChange(..) => live_change::APPLY,
             Self::Saved(_) => saved::HEALTH,
             Self::Verified(_) => MODULE,
+            Self::Extension(_) => extension::COMPARE,
             Self::Layout(_) => layout::INSPECT,
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
@@ -88,6 +91,7 @@ impl ReadProfile {
             Self::LiveChange(..) => Err("EDITOR_SCOPE"),
             Self::Saved(_) => Err("SAVED_SCOPE"),
             Self::Closed(p) => p.read(id),
+            Self::Extension(_) => Err("CFE_ARGUMENTS_REJECTED"),
             Self::Layout(_) => Err("FORM_LAYOUT_ARGUMENTS_OR_SOURCE_REJECTED"),
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
@@ -250,6 +254,13 @@ impl Server {
                 return reader.call(name, a).map_err(|code| json!({"code":code}));
             }
         }
+        if let Some(ReadProfile::Extension(reader)) = &self.profile {
+            if name != STATUS {
+                return if name == extension::COMPARE { reader.call(&a) } else { Err("CFE_ARGUMENTS_REJECTED") }
+                    .map_err(|code| json!({"code":code,"status":"refused","resultKnown":true,
+                        "resourcesReleased":true,"automaticRetry":false}));
+            }
+        }
         if let Some(ReadProfile::Layout(reader)) = &self.profile {
             if name != STATUS {
                 return reader.call(name, a);
@@ -361,6 +372,9 @@ impl Server {
             }
             if let Some(ReadProfile::Clients(clients)) = &self.profile {
                 status["clientPlatforms"] = clients.status();
+            }
+            if matches!(self.profile, Some(ReadProfile::Extension(_))) {
+                status["extensionComparison"] = json!({"configured":true,"offline":true,"applyAuthorized":false});
             }
             if let Some(ReadProfile::Layout(reader)) = &self.profile {
                 status["form_layout"] = reader.status();
@@ -552,6 +566,9 @@ impl ServerHandler for Server {
                 return reader.tool(name);
             }
         }
+        if matches!(self.profile, Some(ReadProfile::Extension(_))) && name != STATUS {
+            return (name == extension::COMPARE).then(extension::tool);
+        }
         if let Some(ReadProfile::Layout(reader)) = &self.profile {
             if name != STATUS {
                 return reader.tool(name);
@@ -627,6 +644,7 @@ impl ServerHandler for Server {
                 .chain([live_change::APPLY])
                 .chain([editor::COMPILE])
                 .chain(metadata::TOOLS)
+                .chain([extension::COMPARE])
                 .chain(layout::TOOLS)
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
@@ -818,6 +836,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (Some(ReadProfile::Head(Box::new(repository::head::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--report-placement") {
             (Some(ReadProfile::Placement(Box::new(placement::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--extension-compare") {
+            (Some(ReadProfile::Extension(Box::new(extension::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--form-layout") {
             (
                 Some(ReadProfile::Layout(layout::Reader::open(&args)?)),
