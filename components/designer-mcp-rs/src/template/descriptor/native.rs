@@ -26,6 +26,7 @@ pub(super) struct Grant {
 impl Grant {
     pub(super) fn validate(&self,r:&Reader)->Check<()> {
         let stage=match r.input.kind {
+            Kind::Boolean=>return Err("BOOLEAN_PROFILE"),
             Kind::CatalogDefaultReset=>"catalog",
             Kind::DocumentAuxiliaryObjectForm=>"document",
             Kind::SectionNavigation=>"materials",

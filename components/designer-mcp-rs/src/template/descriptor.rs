@@ -12,7 +12,10 @@ pub(crate) mod boolean;
 mod apply;
 mod job;
 mod capture;
+mod constant;
+pub(crate) const APPLY_BOOLEAN:&str="apply_boolean_constant_from_plan";
 pub(crate) use apply::FINISH;
+pub(crate) use constant::Unavailable;
 type Hashes=BTreeMap<String,String>;
 type Files=BTreeMap<String,Vec<u8>>;
 pub const TOOLS:[&str;4]=["prepare_catalog_default_reset","prepare_document_auxiliary_object_form",
@@ -26,7 +29,7 @@ const UNKNOWN:&str="DESCRIPTOR_PREPARATION_UNKNOWN";
 const LIMIT:u64=128*1024;
 
 #[derive(Clone,Copy,PartialEq,Deserialize)]
-pub(crate) enum Kind { CatalogDefaultReset, DocumentAuxiliaryObjectForm, SectionNavigation, DocumentTabularSection }
+pub(crate) enum Kind { CatalogDefaultReset, DocumentAuxiliaryObjectForm, SectionNavigation, DocumentTabularSection, #[serde(skip)] Boolean }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
@@ -112,6 +115,7 @@ fn load_exact(root:&Path,pins:&Hashes,held:&mut Vec<File>)->Check<Files> {
 impl Input {
     fn validate(&self)->Check<()> {
         let kinds:&[&str]=match self.kind {
+            Kind::Boolean=>return Err(PROFILE),
             Kind::CatalogDefaultReset=>&["Catalog"],
             Kind::DocumentAuxiliaryObjectForm|Kind::DocumentTabularSection=>&["Document"],
             Kind::SectionNavigation=>&["Catalog","Document","Document","Document","Report","Subsystem"],
@@ -221,6 +225,7 @@ impl Reader {
             Kind::DocumentAuxiliaryObjectForm=>TOOLS[1],
             Kind::SectionNavigation=>TOOLS[2],
             Kind::DocumentTabularSection=>TOOLS[3],
+            Kind::Boolean=>boolean::PREPARE,
         }
     }
 

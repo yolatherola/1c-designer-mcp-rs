@@ -233,3 +233,135 @@ fn boolean_policy_and_draft_are_pinned_separately(){
         c.finish();
     }
 }
+
+// These command-contract tests cannot launch Designer. There is deliberately
+// no database, owner ticket or executable in the isolated fixture.
+fn training(capture:bool)->(Case,PathBuf,Value) {
+    let mut f=Case::new("2.11");
+    let pair=f.dir.join("descriptor-application").join("11223344556677889900112233445566");
+    let home=pair.join("mcp");
+    fs::create_dir_all(&home).unwrap();
+    for dir in ["saved","local"] {
+        f.change(dir,ROOT,"<ChildObjects>","<ChildObjects><CommonModule>Helper</CommonModule>");
+    }
+    let _=f.command(false);
+    for (from,to) in [("saved","boolean"),("local","boolean-selected"),("out","boolean-out"),
+        ("plan.json","plan.json"),("boolean-policy.json","boolean-policy.json")] {
+        fs::rename(f.dir.join(from),home.join(to)).unwrap();
+    }
+    f.profile["savedRoot"]=json!(home.join("boolean"));
+    f.profile["sourceRoot"]=json!(home.join("boolean-selected"));
+    f.profile["output"]["directory"]=json!(home.join("boolean-out"));
+    let data=serde_json::to_vec(&f.profile).unwrap();
+    let path=home.join("boolean-profile.json");
+    fs::write(&path,&data).unwrap();
+    let policy=hash(&fs::read(home.join("boolean-policy.json")).unwrap());
+    let mut cmd=command();
+    cmd.arg("--boolean-constant-plan").arg(path).args(["--sha256",&hash(&data),"--policy-sha256",&policy]);
+    let mut client=Client::start(&mut cmd);
+    let sealed=client.call(PREPARE,f.args(),false);
+    client.finish();
+    let mut grant=json!({"root":pair,"ownerSha256":"a".repeat(64),"ownerBirth":"1".repeat(16),
+        "platformExe":pair.join("not-installed.exe"),"operationId":"3".repeat(32),
+        "profileSha256":hash(&data),"bundleSha256":sealed["fingerprint"],"rootUuid":id(1),
+        "configuration":"Demo","stage":"boolean","neighbor":"Document.Control","neighborUuid":id(33),
+        "files":[[1,2],[1,3],[1,4]],"actors":["1".repeat(64),"2".repeat(64)],"captures":{},"baseline":{},
+        "allowCapture":capture,"allowLoad":!capture,"allowUpdate":!capture,"loadOnly":!capture,
+        "boolean":{"allowRoot":true,"policySha256":policy,"referenceName":"Existing","referenceUuid":id(31),
+            "referenceSha256":"e".repeat(64),"moduleName":"Helper","moduleUuid":id(32)}});
+    if !capture {grant["captureReceipt"]=json!("c".repeat(64));}
+    for (key,n,body) in [("Configuration",1,false),("Role.Viewer",2,true),("Role.Writer",3,true),
+        ("Role.Admin",4,true),("Constant.Existing",31,false),("CommonModule.Helper",32,true),("Document.Control",33,true)] {
+        grant["captures"][key]=json!("b".repeat(64));
+        grant["baseline"][id(n)]=json!("d".repeat(64));
+        if body {grant["baseline"][format!("{}.0",id(n))]=json!("e".repeat(64));}
+    }
+    grant["captures"]["Document.Control"]=json!("f".repeat(64));
+    (f,pair,grant)
+}
+
+fn deploy(pair:&std::path::Path,grant:&Value,capture:bool,review:bool)->Command {
+    let name=match (capture,review) {
+        (true,true)=>"--review-descriptor-capture",
+        (false,true)=>"--review-descriptor-application",
+        (true,false)=>"--capture-descriptor-change",
+        (false,false)=>"--apply-descriptor-change",
+    };
+    let path=pair.join(if capture {"capture.json"}else{"grant.json"});
+    let bytes=serde_json::to_vec(grant).unwrap();
+    fs::write(&path,&bytes).unwrap();
+    let mut cmd=command();
+    cmd.arg(name).arg(path).args(["--sha256",&hash(&bytes)]);
+    cmd
+}
+
+#[test]
+fn boolean_requires_root_policy_owner_and_separate_update() {
+    for capture in [true,false] {
+        let (_f,pair,grant)=training(capture);
+        for i in 0..10 {
+            let mut bad=grant.clone();
+            match i {
+                0=>bad["boolean"]["allowRoot"]=json!(false),
+                1=>bad["boolean"]["policySha256"]=json!("a".repeat(64)),
+                2=>bad["boolean"]["referenceUuid"]=json!(id(9)),
+                3=>bad["boolean"]["moduleName"]=json!("Other"),
+                4=>bad["stage"]=json!("tabular"),
+                5=>bad["rootUuid"]=json!(id(31)),
+                6=>bad["baseline"][id(9)]=json!("0".repeat(64)),
+                7=>bad["allowUpdate"]=json!(capture),
+                8=>bad["loadOnly"]=json!(capture),
+                _=>bad["captureReceipt"]=if capture {json!("3".repeat(64))}else{Value::Null},
+            }
+            assert!(!deploy(&pair,&bad,capture,false).output().unwrap().status.success(),"{i}");
+        }
+        let mut c=Client::start(&mut deploy(&pair,&grant,capture,false));
+        let op=json!({"operationId":grant["operationId"]});
+        let action=if capture {"capture_repository_object"}else{"apply_boolean_constant_from_plan"};
+        let mut args=if capture {json!({"candidateId":KEY,"confirmedCapturePermission":true,
+            "objects":["Configuration","Role.Viewer","Role.Writer"]})}else{json!({"preparedPlanId":KEY})};
+        args["requestKey"]=grant["operationId"].clone();
+        args["fingerprint"]=grant["bundleSha256"].clone();
+        for field in ["allowRoot","force","recursive","roleRights","confirmedUpdatePermission"] {
+            let mut bad=args.clone();
+            bad[field]=json!(true);
+            assert_eq!(c.call(action,bad,true)["code"],"DESCRIPTOR_PERMISSION");
+        }
+        assert_eq!(c.call(OP,op.clone(),false)["state"],"NotStarted");
+        if capture {
+            let mut extra=args.clone();
+            extra["objects"].as_array_mut().unwrap().push(json!("Document.Control"));
+            assert_eq!(c.call(action,extra,true)["code"],"DESCRIPTOR_PERMISSION");
+        }
+        assert_eq!(c.call(action,args,true)["state"],"Refused");
+        c.finish();
+        let slot=pair.join(if capture {"descriptor-capture"}else{"descriptor-load"});
+        assert!(!slot.exists() && !slot.with_extension("intent").exists());
+        fs::write(slot.with_extension("intent"),"partial").unwrap();
+        let mut r=Client::start(&mut deploy(&pair,&grant,capture,true));
+        let list=r.rpc("tools/list",json!({}));
+        for tool in list["result"]["tools"].as_array().unwrap() {
+            assert_ne!(tool["name"],action);
+            assert_ne!(tool["name"],"finish_loaded_descriptor_change");
+        }
+        let status=r.call(OP,op.clone(),true);
+        assert_eq!(status["state"],"Unknown");
+        assert_eq!(status["automaticRetry"],false);
+        assert!(!slot.exists());
+        r.finish();
+        fs::remove_file(pair.join("mcp/boolean-selected").join(NEW)).unwrap();
+        let mut r=Client::start(&mut deploy(&pair,&grant,capture,true));
+        let list=r.rpc("tools/list",json!({}));
+        let tools=list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(),2);
+        assert!(tools.iter().any(|t|t["name"]=="designer_status"));
+        assert!(tools.iter().any(|t|t["name"]==OP));
+        assert_eq!(r.call(OP,json!({"operationId":KEY}),true)["state"],"Refused");
+        let lost=r.call(OP,op,true);
+        assert_eq!(lost["state"],"Unknown");
+        assert_eq!(lost["automaticRetry"],false);
+        assert_eq!(lost["resourcesReleased"],false);
+        assert!(!slot.exists());
+        r.finish();
+    }
+}

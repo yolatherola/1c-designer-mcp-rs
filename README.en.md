@@ -80,6 +80,8 @@ Run `cargo test --release --locked --test stdio descriptor::` in the component d
 
 The [Boolean constant tests](components/designer-mcp-rs/tests/stdio/boolean.rs) exercise a pinned draft and an independent role policy. Run `cargo test --release --locked --test stdio boolean` from the component directory without 1C. A separate 8.3.18.1208 x86 training database is required for native verification. Preparation grants no capture or deployment rights.
 
+On a dedicated 8.3.18.1208 x86 training pair, the host can authorize capture of the root and selected roles. After capture, `apply_boolean_constant_from_plan` loads the verified package and stops before database update. The update requires separate confirmation against the load receipt. See the [training workflow](components/designer-mcp-rs/README.md#захват-и-применение-булевой-константы-на-учебном-стенде).
+
 The [document section example](components/designer-mcp-rs/examples/prepare_section.rs) runs without 1C. From the component directory, run `cargo build --release --locked` followed by `cargo run --release --locked --example prepare_section`. It adds order lines with a product reference and checks the package in a second MCP process. Only the document is included. Capture and application require a separate 8.3.18.1208 x86 training environment.
 
 The [capture profile](components/designer-mcp-rs/README.md#захват-перед-изменением-свойств) checks the selected parents and captures them in one request without child forms. Loading requires a separate grant tied to the capture receipt. Offline tests cover permission boundaries and incomplete journals.

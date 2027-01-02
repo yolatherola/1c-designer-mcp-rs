@@ -47,6 +47,7 @@ enum ReadProfile {
     Nested(Box<template::nested::Reader>),
     Boolean(Box<template::descriptor::boolean::Reader>),
     Descriptor(Box<template::descriptor::Reader>),
+    Unavailable(template::descriptor::Unavailable),
     Resources(Box<template::resources::Reader>),
     Placement(Box<placement::Reader>),
     Head(Box<repository::head::Reader>),
@@ -68,6 +69,7 @@ impl ReadProfile {
             Self::Nested(_) => template::nested::PLAN,
             Self::Boolean(reader) => reader.primary(),
             Self::Descriptor(reader) => reader.primary(),
+            Self::Unavailable(_) => "operation_status",
             Self::Resources(reader) => reader.primary(),
             Self::Placement(_) => placement::PLAN,
             Self::Head(_) => repository::head::READ,
@@ -90,7 +92,7 @@ impl ReadProfile {
             Self::Forms(_) => Err("FORM_PACKAGE_SCOPE"),
             Self::Nested(_) => Err("NESTED_SCOPE"),
             Self::Boolean(_) => Err("BOOLEAN_SCOPE"),
-            Self::Descriptor(_) => Err("DESCRIPTOR_SCOPE"),
+            Self::Descriptor(_) | Self::Unavailable(_) => Err("DESCRIPTOR_SCOPE"),
             Self::Resources(_) => Err("RESOURCE_PACKAGE_SCOPE"),
             Self::Placement(_) => Err("PLACEMENT_SCOPE"),
             Self::Head(_) => Err("HEAD_SCOPE"),
@@ -214,6 +216,9 @@ impl Server {
         }
         if let Some(ReadProfile::Boolean(reader)) = &self.profile && name != STATUS {
             return reader.call(name,a);
+        }
+        if let Some(ReadProfile::Unavailable(review)) = &self.profile && name != STATUS {
+            return review.call(name,a);
         }
         if let Some(ReadProfile::Descriptor(reader)) = &self.profile && name != STATUS {
             return reader.call(name,a);
@@ -365,6 +370,9 @@ impl Server {
             }
             if let Some(ReadProfile::Boolean(reader)) = &self.profile {
                 status["booleanConstant"] = reader.status();
+            }
+            if let Some(ReadProfile::Unavailable(_)) = &self.profile {
+                status["descriptorChange"] = json!({"reviewOnly":true,"automaticRetry":false,"state":"Unknown"});
             }
             if let Some(ReadProfile::Descriptor(reader)) = &self.profile {
                 status["descriptorChange"] = reader.status();
@@ -518,6 +526,9 @@ impl ServerHandler for Server {
         if let Some(ReadProfile::Boolean(reader)) = &self.profile && name != STATUS {
             return reader.tool(name);
         }
+        if let Some(ReadProfile::Unavailable(review)) = &self.profile && name != STATUS {
+            return review.tool(name);
+        }
         if let Some(ReadProfile::Descriptor(reader)) = &self.profile && name != STATUS {
             return reader.tool(name);
         }
@@ -613,7 +624,7 @@ impl ServerHandler for Server {
                 .chain(template::nested::TOOLS)
                 .chain(template::descriptor::TOOLS)
                 .chain([template::descriptor::boolean::PREPARE])
-                .chain([template::descriptor::FINISH,template::descriptor::APPLY_SECTION])
+                .chain([template::descriptor::FINISH,template::descriptor::APPLY_SECTION,template::descriptor::APPLY_BOOLEAN])
                 .chain(template::resources::TOOLS)
                 .chain(placement::TOOLS)
                 .chain(repository::head::TOOLS)
@@ -775,7 +786,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (Some(ReadProfile::Boolean(Box::new(template::descriptor::boolean::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--apply-descriptor-change" || s == "--review-descriptor-application"
             || s == "--capture-descriptor-change" || s == "--review-descriptor-capture") {
-            (Some(ReadProfile::Descriptor(Box::new(template::descriptor::Reader::application(&args)?))), None)
+            let profile=match template::descriptor::Reader::application(&args) {
+                Ok(reader)=>ReadProfile::Descriptor(Box::new(reader)),
+                Err(code)=>ReadProfile::Unavailable(template::descriptor::Unavailable::review(&args).ok_or(code)?),
+            };
+            (Some(profile),None)
         } else if args.first().is_some_and(|s| s == "--descriptor-change" || s == "--review-descriptor-change") {
             (Some(ReadProfile::Descriptor(Box::new(template::descriptor::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--apply-nested-form-creation") {

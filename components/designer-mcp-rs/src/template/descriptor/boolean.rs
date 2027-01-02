@@ -243,3 +243,41 @@ impl Reader {
             "writeAuthorized":false,"captureAuthorized":false,"configurationWrites":0}))
     }
 }
+
+fn review(g:&apply::Grant)->Check<Reader>{
+    let c=g.boolean.as_ref().ok_or(INVALID)?;
+    let dir=g.root.join("mcp");
+    let r=Reader::open(&["--review-boolean-constant".into(),dir.join("boolean-profile.json").into_os_string(),
+        "--sha256".into(),g.profile_sha256.clone().into(),"--policy-sha256".into(),c.policy_sha256.clone().into()])?;
+    let p=&r.profile;
+    need(p.native.is_none() && p.version=="2.11" && p.saved_root==dir.join("boolean")
+        && p.source_root==dir.join("boolean-selected") && p.plan_operation_id!=g.operation_id
+        && r.out.change!=g.operation_id
+        && r.out.manifest_path()==dir.join("boolean-out").join(&r.out.change).join("bundle.json"),INVALID)?;
+    Ok(r)
+}
+
+pub(super) fn verify_for_application(g:&apply::Grant)->Check<()> {
+    let r=review(g)?;
+    let status=r.execute(OP,json!({"operationId":r.out.change}))?;
+    need(status["state"]=="Succeeded" && status["fingerprint"]==g.bundle_sha256
+        && status["bundleSha256"]==g.bundle_sha256,CHANGED)
+}
+
+pub(super) fn adapter(g:&apply::Grant)->Check<(super::Reader,constant::Plan,Vec<String>)> {
+    let r=review(g)?;
+    let p=r.profile;
+    let policy:xml::boolean::Policy=serde_json::from_slice(&pinned(&g.root.join("mcp/boolean-policy.json"),
+        &r.policy_pin,LIMIT)?).map_err(|_|POLICY)?;
+    let mut held=Vec::new();
+    let base=load_exact(&p.saved_root,&p.saved,&mut held)?;
+    let local=load_exact(&p.source_root,&p.selected,&mut held)?;
+    let (a,b)=policy.paths(&p.constant_name,&p.constant_uuid)?;
+    need(a.iter().eq(base.keys()) && b.iter().eq(local.keys()),CHANGED)?;
+    let package=policy.build(&base,&local,&p.constant_name,&p.constant_uuid,&p.version)?;
+    let selectors=package.selectors.clone();
+    let mut input=Input{kind:Kind::Boolean,version:p.version,targets:package.capture.clone(),ids:Hashes::new(),
+        form:None,tabular:None,source_root:p.source_root,saved_root:p.saved_root,selected:p.selected,saved:p.saved};
+    let plan=constant::Plan::build(g,&mut input,&policy,package,&base,&p.constant_name,&p.plan_sha256)?;
+    Ok((super::Reader{path:r.path,pin:r.pin,input,out:r.out,native:None,busy:Mutex::new(()),application:None},plan,selectors))
+}

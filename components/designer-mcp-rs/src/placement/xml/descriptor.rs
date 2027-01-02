@@ -156,7 +156,7 @@ impl Request<'_>{
             let raw=utf8(bytes)?;
             let mut edits=Vec::new();
             match self.kind {
-                Kind::DocumentTabularSection=>return Err(BAD),
+                Kind::Boolean|Kind::DocumentTabularSection=>return Err(BAD),
                 Kind::CatalogDefaultReset=>{
                     let old=plain(one(props,"DefaultObjectForm")?)?;
                     need(old.is_empty() || types.contains_key(old),"UNREGISTERED_OBJECT_FORM")?;

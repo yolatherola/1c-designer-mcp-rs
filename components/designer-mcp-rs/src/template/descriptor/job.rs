@@ -20,7 +20,7 @@ fn exact(dir:&Path,expected:&Hashes)->Check<()> {
     load_exact(dir,expected,&mut Vec::new()).map(|_|()).map_err(|_|SNAPSHOT)
 }
 
-fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String],section:Option<&xml::tabular::Section>)->Check<()> {
+fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String],section:Option<&xml::tabular::Section>,constant:Option<&str>)->Check<()> {
     need(data.starts_with(&[255,254]) && data.len()%2==0,PENDING)?;
     let words=data[2..].chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])).collect::<Vec<_>>();
     let text=String::from_utf16(&words).map_err(|_|PENDING)?;
@@ -34,6 +34,20 @@ fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String],
     if pending {
         let config=format!("- ***Конфигурация.{configuration}");
         need(lines.next()==Some(config.as_str()),PENDING)?;
+        if let Some(leaf)=constant {
+            need(kind==Kind::Boolean && targets.first().is_some_and(|s|s=="Configuration"),PENDING)?;
+            let mut roles=BTreeSet::new();
+            for name in &targets[1..] {
+                let role=name.strip_prefix("Role.").ok_or(PENDING)?;
+                need(roles.insert(format!("- ***Роль.{role}")),PENDING)?;
+            }
+            need(!roles.is_empty(),PENDING)?;
+            while !roles.is_empty() {
+                need(roles.remove(lines.next().ok_or(PENDING)?) && lines.next()==Some("- Права - Изменено"),PENDING)?;
+            }
+            let added=format!("- <--Константа.{leaf}");
+            return need(lines.next()==Some(added.as_str()) && lines.next().is_none(),PENDING);
+        }
         if let Some(section)=section {
             let doc=targets.first().and_then(|v|v.strip_prefix("Document.")).ok_or(PENDING)?;
             let table=format!("Документ.{doc}.ТабличнаяЧасть.{}",section.section_name);
@@ -53,7 +67,7 @@ fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String],
                 _=>return Err(PENDING),
             };
             let changes:&[&str]=match kind {
-                Kind::DocumentTabularSection=>return Err(PENDING),
+                Kind::Boolean|Kind::DocumentTabularSection=>return Err(PENDING),
                 Kind::CatalogDefaultReset=>&["Способ редактирования","Основная форма объекта"],
                 Kind::DocumentAuxiliaryObjectForm=>&["Дополнительная форма объекта"],
                 Kind::SectionNavigation if ty=="Subsystem"=>&["Состав"],
@@ -97,10 +111,8 @@ impl<'a> Job<'a> {
         }
         locked(&authority.path(),&authority.pin,LIMIT,&mut held)?;
         locked(&reader.path,&reader.pin,LIMIT,&mut held)?;
-        let status=reader.execute(STATUS,json!({"requestKey":reader.out.change}))
-            .map_err(|_|"DESCRIPTOR_CANDIDATE_DRIFT")?;
-        need(status["status"]=="verified" && status["fingerprint"]==g.bundle_sha256
-            && status["bundleSha256"]==g.bundle_sha256,DENIED)?;
+        if let Some(c)=&authority.constant {c.lock(&reader.path,&mut held)?;}
+        authority.verify_package(reader)?;
         let owner:Value=serde_json::from_slice(&locked(&root.join("apply-owner.json"),&g.owner_sha256,LIMIT,&mut held)?)
             .map_err(|_|OWNER)?;
         let pid=owner["pid"].as_u64().and_then(|v|u32::try_from(v).ok()).ok_or(OWNER)?;
@@ -116,9 +128,13 @@ impl<'a> Job<'a> {
         let top=base.parent().ok_or(DENIED)?;
         held.push(directory(top)?);
         locked(&base,&g.bundle_sha256,LIMIT,&mut held)?;
-        let before=p.saved.clone();
-        let old=load_exact(&p.saved_root,&before,&mut held)?;
+        let before=authority.before(p);
+        let old=load_exact(&p.saved_root,&p.saved,&mut held)?;
         let local=load_exact(&p.source_root,&p.selected,&mut held)?;
+        let (source,saved)=if let Some(c)=&authority.constant {
+            load_exact(&top.join("source"),&c.source,&mut held)?;
+            (c.source.clone(),c.saved.clone())
+        } else {
         let package=p.package(&reader.out.change,&old,&local)?;
         need(package.selectors==authority.selectors,DENIED)?;
         // A catalog update needs both changes so that the pending difference is exact.
@@ -138,6 +154,8 @@ impl<'a> Job<'a> {
         saved.extend(source.clone());
         need(saved.len()==before.len() && p.targets.iter().all(|t|
             xml::path(t).is_ok_and(|path|saved.get(&path)!=before.get(&path))),DENIED)?;
+        (source,saved)
+        };
         let mut dir=authority.slot();
         if finish {
             held.push(directory(&dir)?);
@@ -174,7 +192,10 @@ impl<'a> Job<'a> {
         let observed=with_held(open("database/1Cv8.1CD")?,|db|with_held(open("peer/1Cv8.1CD")?,|other|
             with_held(open("repository/1cv8ddb.1CD")?,|repo|{
                 need([database_id(db)?,database_id(other)?,database_id(repo)?]==g.files,OWNER)?;
-                Scope{root:&g.root_uuid,ids:&p.ids,targets:&p.targets,neighbor:&g.neighbor,neighbor_id:&g.neighbor_uuid,
+                let added_constant=if let Some(c)=&self.authority.constant {
+                    Some(p.ids.get(&format!("Constant.{}",c.leaf)).ok_or(DENIED)?.as_str())
+                } else {None};
+                Scope{root:&g.root_uuid,added_constant,ids:&p.ids,targets:&p.targets,neighbor:&g.neighbor,neighbor_id:&g.neighbor_uuid,
                     actors:&g.actors,captures:&g.captures,baseline:&g.baseline,
                     modules:&self.authority.modules}.verify(db,other,repo,phase,ownership)
             })))?;
@@ -216,9 +237,8 @@ impl<'a> Job<'a> {
             if name=="load" {need(!self.finish && phase==Phase::Before,DENIED)?;}
             let p=&self.reader.input;
             exact(&p.source_root,&p.selected)?;
-            let check=self.reader.execute(STATUS,json!({"requestKey":self.reader.out.change}))?;
-            need(check["fingerprint"]==g.bundle_sha256 && check["status"]=="verified",DRIFT)?;
-            exact(&self.reader.input.saved_root,&self.before)?;
+            self.authority.verify_package(self.reader)?;
+            exact(&p.saved_root,&p.saved)?;
             exact(&self.source_dir()?,&self.source)?;
         }
         self.live.verify()?;
@@ -272,7 +292,8 @@ impl<'a> Job<'a> {
         let pin=sha256(&data);
         locked(&dst,&pin,LIMIT,&mut self.held)?;
         let p=&self.reader.input;
-        brief(&data,phase==Phase::Loaded,&self.authority.g.configuration,p.kind,&p.targets,p.tabular.as_ref())?;
+        brief(&data,phase==Phase::Loaded,&self.authority.g.configuration,p.kind,&p.targets,p.tabular.as_ref(),
+            self.authority.constant.as_ref().map(|c|c.leaf.as_str()))?;
         self.journal.insert(rel,pin);
         Ok(())
     }
@@ -285,7 +306,7 @@ impl<'a> Job<'a> {
             self.held.push(directory(&d)?);
         }
         let p=&self.reader.input;
-        let list=format!("\u{feff}{}\n",self.authority.selectors.join("\n"));
+        let list=self.authority.list(false);
         if self.authority.capture {
             need(!self.finish && current["state"]=="NotStarted",DENIED)?;
             let objects=capture::objects(&p.targets)?;
@@ -301,11 +322,10 @@ impl<'a> Job<'a> {
                 "databaseApplied":false,"configurationWrites":0,"captureReleased":false,
                 "childrenUnchanged":true,"recursive":false,"fullExports":0}));
         }
-        self.record("after.txt",list.as_bytes())?;
+        self.record("after.txt",self.authority.list(true).as_bytes())?;
         if !self.finish {
             self.record("before.txt",list.as_bytes())?;
-            let metadata=p.targets.iter().map(|n|xml::path(n)).collect::<Check<Vec<_>>>()?;
-            self.record("metadata.txt",format!("\u{feff}{}\n",metadata.join("\n")).as_bytes())?;
+            self.record("metadata.txt",self.authority.metadata(p)?.as_bytes())?;
             self.snapshot("baseline",Phase::Before)?;
             self.compare("initial",Phase::Before)?;
             self.command("load",Phase::Before,vec!["/LoadConfigFromFiles".into(),
@@ -325,7 +345,10 @@ impl<'a> Job<'a> {
         let mut result=json!({"state":if apply {"Succeeded"}else{"Loaded"},"databaseApplied":apply,
             "loadedReceipt":current["receiptSha256"],"observation":self.observed,
             "journal":self.journal,"verifiedFiles":self.saved,"captureReleased":false,
-            "loadedThisRequest":!self.finish,"captureObjects":p.targets,"fullExports":0,"childrenUnchanged":p.tabular.is_none()});
+            "loadedThisRequest":!self.finish,"captureObjects":p.targets,"fullExports":0,"childrenUnchanged":p.tabular.is_none() && self.authority.constant.is_none()});
+        if let Some(c)=&self.authority.constant {
+            result["constantUuid"]=json!(p.ids[&format!("Constant.{}",c.leaf)]);
+        }
         if let Some(t)=&p.tabular {
             result["added"]=t.details(&self.reader.out.change,&p.ids[&p.targets[0]]);
             result["existingChildrenUnchanged"]=json!(true);
@@ -348,10 +371,22 @@ mod tests {
     }
 
     #[test]
+    fn exact_constant_rights_and_no_other_pending_changes(){
+        let targets=["Configuration","Role.Writer","Role.Viewer"].map(str::to_owned);
+        let check=|s:&str|brief(&report(s),true,"Demo",Kind::Boolean,&targets,None,Some("Enabled"));
+        let diff="- ***Конфигурация.Demo\n- ***Роль.Viewer\n- Права - Изменено\n- ***Роль.Writer\n- Права - Изменено\n- <--Константа.Enabled";
+        check(diff).unwrap();
+        for bad in [diff.replace("Viewer","Writer"),diff.replace("Writer","Admin"),
+            diff.replace("Права","Имя"),diff.replace("Enabled","Other"),format!("{diff}\n- ***Документ.Order")]{
+            assert!(check(&bad).is_err());
+        }
+    }
+
+    #[test]
     fn one_changed_parent_cannot_hide_a_neighbor_or_child(){
         let targets=["Catalog.Demo".to_owned()];
         let diff="- ***Конфигурация.Demo\n- ***Справочник.Demo\n- Способ редактирования - Изменено\n- Основная форма объекта - Изменено";
-        let check=|s:&str,pending|brief(&report(s),pending,"Demo",Kind::CatalogDefaultReset,&targets,None);
+        let check=|s:&str,pending|brief(&report(s),pending,"Demo",Kind::CatalogDefaultReset,&targets,None,None);
         check(diff,true).unwrap();
         check("",false).unwrap();
         for other in [format!("{diff}\n- ***Справочник.Other"),format!("{diff}\n- <--Справочник.Demo.Форма.New"),
@@ -367,7 +402,7 @@ mod tests {
     fn only_the_planned_section_and_field_can_be_pending(){
         let targets=["Document.Order".to_owned()];
         let section=xml::tabular::Section{catalog:"Catalog.Goods".into(),section_name:"Lines".into(),field_name:"Item".into()};
-        let check=|s:&str|brief(&report(s),true,"Demo",Kind::DocumentTabularSection,&targets,Some(&section));
+        let check=|s:&str|brief(&report(s),true,"Demo",Kind::DocumentTabularSection,&targets,Some(&section),None);
         let diff="- ***Конфигурация.Demo\n- ***Документ.Order\n- <--Документ.Order.ТабличнаяЧасть.Lines\n- <--Документ.Order.ТабличнаяЧасть.Lines.Реквизит.Item";
         check(diff).unwrap();
         for other in [format!("{diff}\n- ***Справочник.Goods"),diff.replace("Lines","Other"),
@@ -384,7 +419,7 @@ mod tests {
         for name in ["Отчет.E","Документ.B","Документ.C","Справочник.A","Документ.D"] {
             diff.push_str(&format!("\n- ***{name}\n- Использовать стандартные команды - Изменено"));
         }
-        let check=|s:&str|brief(&report(s),true,"Demo",Kind::SectionNavigation,&targets,None);
+        let check=|s:&str|brief(&report(s),true,"Demo",Kind::SectionNavigation,&targets,None,None);
         check(&diff).unwrap();
         for bad in [diff.replace("Документ.D","Документ.C"),diff.replace("Состав","Имя"),
             diff.split("\n- ***Отчет").next().unwrap().to_owned()]{

@@ -13,6 +13,7 @@ pub(crate) enum Ownership { Held, Free, Acquired }
 
 pub(crate) struct Scope<'a>{
     pub root:&'a str,
+    pub added_constant:Option<&'a str>,
     pub ids:&'a Hashes,
     pub targets:&'a [String],
     pub neighbor:&'a str,
@@ -25,6 +26,10 @@ pub(crate) struct Scope<'a>{
 
 fn class(name:&str)->Check<&'static str>{
     match name.split('.').collect::<Vec<_>>().as_slice() {
+        ["Configuration"]=>Ok("cf4abeab-37b2-11d4-940f-008048da11f9"),
+        ["Role",_]=>Ok("09736b02-9cac-4e3f-b4f7-d3e9576ab948"),
+        ["Constant",_]=>Ok("0195e80c-b157-11d4-9435-004095e12fc7"),
+        ["CommonModule",_]=>Ok("0fe48980-252d-11d6-a3c7-0050bae0a776"),
         ["Catalog",_]=>Ok("cf4abea6-37b2-11d4-940f-008048da11f9"),
         ["Document",_]=>Ok("061d872a-5787-460e-95ac-ed74ea3a3e84"),
         ["Catalog",_,"Form",_]=>Ok("fdf816d2-1ead-11d5-b975-0050bae0a95d"),
@@ -70,6 +75,10 @@ impl Scope<'_>{
         };
         confirm(self.neighbor,self.neighbor_id,"foreign")?;
         for (name,id) in self.ids {
+            if self.added_constant==Some(id.as_str()) {
+                need(name.starts_with("Constant.") && index.binary_search_by_key(&key(id)?,|x|x.0).is_err(),CAPTURE)?;
+                continue;
+            }
             confirm(name,id,if ownership==Ownership::Free || !self.targets.contains(name){"free"}else{"owned"})?;
         }
         store.verify()?;
@@ -92,6 +101,46 @@ impl Scope<'_>{
                 need(t.inflate(s,"root",128)?==marker.as_bytes(),LAYERS)?;
             }
             let changed=match phase {Phase::Before=>false,Phase::Loaded=>main,Phase::Applied=>!main};
+            if let Some(added)=self.added_constant {
+                if main {
+                    if changed {
+                        need(t.names.len()==3+2*self.targets.len(),LAYERS)?;
+                        for control in ["root","version","versions"] {t.record(s,control,true)?;}
+                    } else {need(t.names.is_empty(),LAYERS)?;}
+                }
+                let neighbor_prefix=Config::name_prefix(self.neighbor_id)?;
+                need(t.names.iter().filter(|(k,_)|k.starts_with(&neighbor_prefix)).count()
+                    ==if main {0}else{2},LAYERS)?;
+                if !main {
+                    for id in [self.neighbor_id.to_owned(),format!("{}.0",self.neighbor_id)] {
+                        need(self.baseline.get(&id)==Some(&hash(&t.inflate(s,&id,MAX_SOURCE)?)),LAYERS)?;
+                    }
+                }
+                for (name,id) in self.ids {
+                    let is_new=added==id;
+                    let role=name.starts_with("Role.");
+                    let paired=role || name.starts_with("CommonModule.");
+                    let modified=changed && (is_new || self.targets.contains(name));
+                    let present=modified || !main && !is_new;
+                    let n=if present {1+usize::from(paired)}else{0};
+                    let prefix=Config::name_prefix(id)?;
+                    need(t.names.iter().filter(|(k,_)|k.starts_with(&prefix)).count()==n,LAYERS)?;
+                    if !present {continue;}
+                    for suffix in if paired {&["",".0"][..]}else{&[""][..]} {
+                        let key=format!("{id}{suffix}");
+                        let raw=t.inflate(s,&key,MAX_SOURCE)?;
+                        let pin=hash(&raw);
+                        if modified && (!role || *suffix==".0") {
+                            need(self.baseline.get(&key)!=Some(&pin),LAYERS)?;
+                            if is_new {need(raw.windows(id.len()).any(|part|part==id.as_bytes()),LAYERS)?;}
+                            mutations.insert(key,pin);
+                        } else {
+                            need(self.baseline.get(&key)==Some(&pin),LAYERS)?;
+                        }
+                    }
+                }
+                continue;
+            }
             for (name,id) in self.ids {
                 let writable=changed && self.targets.contains(name);
                 let form=name.contains(".Form.");

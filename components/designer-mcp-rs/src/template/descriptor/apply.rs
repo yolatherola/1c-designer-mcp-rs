@@ -36,6 +36,8 @@ pub(super) struct Grant {
     pub allow_load:bool,
     pub allow_update:bool,
     pub load_only:bool,
+    #[serde(default,deserialize_with="required_value")]
+    pub boolean:Option<constant::Permit>,
 }
 
 pub(super) struct Authority {
@@ -45,6 +47,7 @@ pub(super) struct Authority {
     pub selectors:Vec<String>,
     pub capture:bool,
     pub review:bool,
+    pub constant:Option<constant::Plan>,
     gate:Mutex<()>,
 }
 
@@ -73,16 +76,28 @@ impl Reader {
             && hex(&g.owner_birth,16) && valid_name(&g.configuration)
             && g.actors[0]!=g.actors[1]
             && g.files.iter().all(|id|!id.contains(&0)) && g.files.iter().collect::<BTreeSet<_>>().len()==3
-            && matches!(g.stage.as_str(),"catalog"|"document"|"materials"|"tabular")
+            && matches!(g.stage.as_str(),"catalog"|"document"|"materials"|"tabular"|"boolean")
+            && (g.stage=="boolean")==g.boolean.is_some()
             && [&g.owner_sha256,&g.profile_sha256,&g.bundle_sha256].into_iter()
                 .chain(g.actors.iter()).chain(g.captures.values()).chain(g.baseline.values())
                 .all(|s|hex(s,64)),INVALID)?;
+        if g.boolean.is_some() {
+            need(uuid(&g.root_uuid) && uuid(&g.neighbor_uuid) && g.root_uuid!=g.neighbor_uuid
+                && g.neighbor.starts_with("Document.") && xml::path(&g.neighbor).is_ok()
+                && g.captures.contains_key(&g.neighbor)
+                && (capture || g.capture_receipt.is_some() && g.load_only),INVALID)?;
+            let (mut reader,plan,selectors)=boolean::adapter(&g)?;
+            reader.application=Some(Authority{g,pin,modules:Hashes::new(),selectors,capture,
+                review,constant:Some(plan),gate:Mutex::new(())});
+            return Ok(reader)
+        }
         let base=root.join("mcp");
         let mut reader=Reader::open(&["--review-descriptor-change".into(),
             base.join(format!("{}-profile.json",g.stage)).into_os_string(),"--sha256".into(),
             g.profile_sha256.clone().into()])?;
         let p=&reader.input;
         let stage=match p.kind {
+            Kind::Boolean=>return Err(INVALID),
             Kind::CatalogDefaultReset=>"catalog",
             Kind::DocumentAuxiliaryObjectForm=>"document",
             Kind::SectionNavigation=>"materials",
@@ -122,14 +137,14 @@ impl Reader {
             }
         }
         need(expected.iter().eq(g.baseline.keys()),INVALID)?;
-        reader.application=Some(Authority{g,pin,modules,selectors,capture,review,gate:Mutex::new(())});
+        reader.application=Some(Authority{g,pin,modules,selectors,capture,review,constant:None,gate:Mutex::new(())});
         Ok(reader)
     }
 }
 
 impl Authority {
     pub(super) fn apply_name(&self)->&'static str {
-        if self.g.stage=="tabular" {APPLY_SECTION}else{APPLY}
+        if self.constant.is_some() {APPLY_BOOLEAN}else if self.g.stage=="tabular" {APPLY_SECTION}else{APPLY}
     }
 
     pub(super) fn status(&self)->Value {
@@ -151,6 +166,9 @@ impl Authority {
                 json!({"candidateId":id,"fingerprint":hash,"requestKey":id,
                     "objects":{"type":"array","uniqueItems":true,"items":{"type":"string"},"minItems":1,"maxItems":6},
                     "confirmedCapturePermission":{"type":"boolean","const":true}}),false),
+            APPLY_BOOLEAN if !self.capture && !self.review && self.constant.is_some()=>(APPLY_BOOLEAN,
+                "Load one sealed Boolean registration and its reviewed rights. A separate verified update is required.",
+                json!({"requestKey":id,"preparedPlanId":id,"fingerprint":hash}),false),
             APPLY_SECTION if !self.capture && !self.review && name==self.apply_name()=>(APPLY_SECTION,
                 "Add one reviewed document section and a single catalog reference field on an owned training pair.",
                 json!({"requestKey":id,"planId":id,"fingerprint":hash,"confirmedOrdinaryMaintenanceWindow":{"const":true,"type":"boolean"},
@@ -196,6 +214,8 @@ impl Authority {
             capture::REQUIRE if self.capture && !self.review=>json!({"candidateId":reader.out.change,"fingerprint":g.bundle_sha256}),
             capture::LOCK if self.capture && !self.review=>json!({"requestKey":key,"candidateId":reader.out.change,
                 "fingerprint":g.bundle_sha256,"objects":reader.input.targets,"confirmedCapturePermission":true}),
+            APPLY_BOOLEAN if !self.capture && !self.review && self.constant.is_some()=>json!({
+                "requestKey":key,"preparedPlanId":reader.out.change,"fingerprint":g.bundle_sha256}),
             APPLY_SECTION if !self.capture && !self.review && name==self.apply_name()=>json!({"requestKey":key,"planId":reader.out.change,
                 "fingerprint":g.bundle_sha256,"confirmedOrdinaryMaintenanceWindow":true,
                 "confirmedDeployPermission":true,"confirmedUpdatePermission":!g.load_only}),
@@ -247,14 +267,14 @@ impl Authority {
             && row["writeAuthorized"]==false && row["captureReleased"]==false
             && row["captureObjects"]==json!(reader.input.targets) && row["fullExports"]==0
             && row["observation"]["resources"].as_object().is_some_and(|parts|
-                parts.len()==reader.input.targets.len()+self.modules.len()),UNSURE)?;
+                parts.len()==reader.input.targets.len()+self.modules.len()+usize::from(self.constant.is_some())),UNSURE)?;
         // Check a retained result against the original sealed bundle, even after
         // the fixture owner exits. A journal cannot choose its own file hashes.
         let bundle:Value=serde_json::from_slice(&pinned(&reader.out.manifest_path(),
             &self.g.bundle_sha256,LIMIT)?).map_err(|_|UNSURE)?;
         let p=&reader.input;
         need(bundle["profileSha256"]==reader.pin && bundle["saved"]==json!(p.saved)
-            && bundle["selectors"]==json!(self.selectors) && row["childrenUnchanged"]==p.tabular.is_none(),UNSURE)?;
+            && bundle["selectors"]==json!(self.selectors) && row["childrenUnchanged"]==(p.tabular.is_none() && self.constant.is_none()),UNSURE)?;
         if let Some(t)=&p.tabular {
             let doc=&p.targets[0];
             let added=t.details(&reader.out.change,&p.ids[doc]);
@@ -262,6 +282,17 @@ impl Authority {
                 && row["observation"]["resources"].get(&p.ids[doc]).is_some()
                 && bundle["referencePaths"]==json!([xml::path(&t.catalog)?]),UNSURE)?;
         }
+        let before=self.before(p);
+        let expected_files=if let Some(c)=&self.constant {
+            let resources=c.resources(p)?;
+            let parts=row["observation"]["resources"].as_object().ok_or(UNSURE)?;
+            need(parts.len()==resources.len() && resources.iter().all(|id|parts.get(id)
+                .and_then(Value::as_str).is_some_and(|s|hex(s,64)))
+                && bundle["policySha256"]==c.policy_pin && bundle["planSha256"]==c.plan_pin
+                && bundle["captureObjects"]==json!(p.targets)
+                && row["constantUuid"]==bundle["constantUuid"],UNSURE)?;
+            c.saved.clone()
+        } else {
         let mut expected_files=p.saved.clone();
         let mut seen=BTreeSet::new();
         for item in bundle["payload"].as_array().ok_or(UNSURE)? {
@@ -275,8 +306,11 @@ impl Authority {
         }
         need(row["verifiedFiles"]==json!(expected_files) && p.targets.iter().all(|t|
             xml::path(t).is_ok_and(|rel|expected_files.get(&rel)!=p.saved.get(&rel))),UNSURE)?;
+        expected_files
+        };
+        need(row["verifiedFiles"]==json!(expected_files),UNSURE)?;
         let mut held=Vec::new();
-        if !finish {load_exact(&dir.join("baseline"),&reader.input.saved,&mut held)?;}
+        if !finish {load_exact(&dir.join("baseline"),&before,&mut held)?;}
         load_exact(&dir.join("saved"),&expected_files,&mut held)?;
         if state=="Succeeded" {load_exact(&dir.join("final"),&expected_files,&mut held)?;}
         let mut expected=BTreeSet::from(["after.txt".to_owned(),"pending.txt".into(),"saved-files.json".into()]);
@@ -290,15 +324,14 @@ impl Authority {
             expected.extend(["final-files.json".to_owned(),"equal.txt".into()]);
         }
         self.check_journal(dir,pins,expected,steps)?;
-        let selected=format!("\u{feff}{}\n",self.selectors.join("\n"));
+        let selected=self.list(true);
         let check=|name:&str,data:&[u8]|need(pins.get(name)==Some(&json!(sha256(data))),UNSURE);
         check("after.txt",selected.as_bytes())?;
         check("saved-files.json",&serde_json::to_vec(&expected_files).map_err(|_|UNSURE)?)?;
         if !finish {
-            let names=p.targets.iter().map(|n|xml::path(n)).collect::<Check<Vec<_>>>()?;
-            check("before.txt",selected.as_bytes())?;
-            check("metadata.txt",format!("\u{feff}{}\n",names.join("\n")).as_bytes())?;
-            check("baseline-files.json",&serde_json::to_vec(&p.saved).map_err(|_|UNSURE)?)?;
+            check("before.txt",self.list(false).as_bytes())?;
+            check("metadata.txt",self.metadata(p)?.as_bytes())?;
+            check("baseline-files.json",&serde_json::to_vec(&before).map_err(|_|UNSURE)?)?;
         }
         if state=="Succeeded" {
             check("final-files.json",&serde_json::to_vec(&expected_files).map_err(|_|UNSURE)?)?;
@@ -318,6 +351,7 @@ impl Authority {
             need(!exists(&slot.with_extension("receipt"))?,UNSURE)?;
             return Ok(json!({"state":"NotStarted","operationId":self.g.operation_id,"automaticRetry":false}));
         }
+        if self.constant.is_some() { self.verify_package(reader).map_err(|_|UNSURE)?; }
         if self.capture {return self.captured(reader,&slot);}
         if self.g.load_only {
             let first=self.result(reader,&slot,"Loaded")?;

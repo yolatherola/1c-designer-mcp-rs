@@ -238,3 +238,43 @@ impl Policy {
         Ok(Candidate{files,selectors,capture,objects,generated})
     }
 }
+
+// The training platform emits only overrides of inherited role settings.
+// Predict saved bytes independently of the payload before allowing a load.
+impl Policy {
+    pub(crate) fn saved_files(&self,base:&Files,package:&Candidate,config:&str,leaf:&str,
+        old:&str,module:&str)->Check<Files> {
+        need(self.configuration==config,SOURCE)?;
+        let doc=document(base,ROOT)?;
+        let root=identity(&doc,"Configuration",config,&self.configuration_uuid,"2.11")?;
+        need(registrations(root,"Constant")?==BTreeSet::from([old.to_owned()])
+            && registrations(root,"CommonModule")?.contains(module),SOURCE)?;
+        let mut files=base.clone();
+        files.insert(ROOT.into(),package.files.get(ROOT).ok_or(SOURCE)?.clone());
+        let path=format!("Constants/{leaf}.xml");
+        let raw=std::str::from_utf8(package.files.get(&path).ok_or(SOURCE)?).map_err(|_|SOURCE)?;
+        let inline="<Type><v8:Type>xs:boolean</v8:Type></Type>";
+        let expanded="<Type>\r\n\t\t\t\t<v8:Type>xs:boolean</v8:Type>\r\n\t\t\t</Type>";
+        need(raw.matches(inline).count()+raw.matches(expanded).count()==1,SOURCE)?;
+        files.insert(path,raw.replace(inline,expanded).into_bytes());
+        for role in &self.roles {
+            if role.access==Access::Exempt {continue;}
+            let key=role.rights();
+            let raw=std::str::from_utf8(base.get(&key).ok_or(ROLE)?).map_err(|_|ROLE)?;
+            let prefix=raw.strip_suffix("</Rights>").ok_or(ROLE)?;
+            let mut xml=format!("{prefix}\t<object>\r\n\t\t<name>Constant.{leaf}</name>\r\n");
+            let read=role.access!=Access::Deny;
+            let edit=role.access==Access::ReadWrite;
+            let mut overrides=0;
+            for (name,value) in [("Read",read),("Update",edit),("View",read),("Edit",edit)] {
+                if value==role.auto_grant {continue;}
+                overrides+=1;
+                xml.push_str(&format!("\t\t<right>\r\n\t\t\t<name>{name}</name>\r\n\t\t\t<value>{value}</value>\r\n\t\t</right>\r\n"));
+            }
+            need(overrides>0,ROLE)?;
+            xml.push_str("\t</object>\r\n</Rights>");
+            files.insert(key,xml.into_bytes());
+        }
+        Ok(files)
+    }
+}

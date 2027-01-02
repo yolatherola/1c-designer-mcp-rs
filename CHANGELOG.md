@@ -2,6 +2,8 @@
 
 ## 2027-01-02
 
+- Added `apply_boolean_constant_from_plan` for two-client 8.3.18.1208 x86 training pairs. The host must authorize the configuration root separately and supply an exact capture receipt. Loading stops before database update. A second call verifies the pending registration and role rights before updating. Status remains available for an interrupted operation when its original input is missing.
+
 - Added `prepare_boolean_constant_from_plan` and a read-only `operation_status` profile. A separately pinned host policy controls role changes. The test suite covers synthetic XML 2.11 and 2.20 without 1C. Native verification reads only the configuration root and roles on a dedicated 8.3.18.1208 x86 training database. This profile cannot deploy the package.
 
 - Added `prepare_document_tabular_section` and the offline `prepare_section` example. The example creates synthetic XML, checks the package in another process and prints the output path. The referenced catalog stays outside the package.
