@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="920" viewBox="0 0 680 920" role="img" aria-labelledby="title summary">
+  <title id="title">Конфигуратор 1С + ИИ · MCP на Rust</title>
+  <desc id="summary">Локальный сервер для работы с кодом BSL, метаданными, управляемыми формами, отчётами и расширениями. В учебных версиях расширения 1.2 и 1.3 изменилась строка 2 модуля Rates.</desc>
+  <defs>
+    <linearGradient id="ink" x1="0" x2="1" y1=".55" y2=".15">
+      <stop stop-color="#0E1D32"/><stop offset=".58" stop-color="#112B42"/><stop offset="1" stop-color="#174459"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.45" fill="#9DECDC" opacity=".27"/>
+    </pattern>
+    <clipPath id="frame"><rect width="680" height="920" rx="28"/></clipPath>
+  </defs>
+  <g font-family="Segoe UI, Arial, Liberation Sans, Roboto, sans-serif" clip-path="url(#frame)">
+    <rect width="680" height="920" fill="url(#ink)"/>
+    <rect x="435" width="245" height="251" fill="url(#dots)"/>
+
+    <g transform="translate(44 34) scale(1.09)">    <g transform="translate(0 0)">
+      <rect width="41" height="41" rx="11" fill="#FFDA60"/>
+      <path d="m11 12 9 8-9 8m11 0h8" stroke="#0A1C2C" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="54" y="29" fill="#FFDA60" font-size="24" font-weight="700">MCP на Rust</text>
+      <circle cx="224" cy="21" r="3" fill="#7191A4"/>
+      <text x="242" y="29" fill="#D6E4EC" font-size="22">Windows x64</text>
+      <circle cx="401" cy="21" r="3" fill="#7191A4"/>
+      <text x="416" y="29" fill="#D6E4EC" font-size="22">MIT</text>
+    </g></g>
+    <text x="42" y="151" fill="#FFFFFF" font-size="71" font-weight="700" letter-spacing="-1.8" textLength="485" lengthAdjust="spacingAndGlyphs">Конфигуратор</text>
+    <text x="41" y="232" fill="#FFDA60" font-size="83" font-weight="700" letter-spacing="-1">1С + ИИ</text>
+    <text x="45" y="285" fill="#E0EBF4" font-size="28">Найдите нужный код, проверьте форму</text>
+    <text x="45" y="323" fill="#E0EBF4" font-size="28">и подготовьте правку до загрузки в базу.</text>
+    <g transform="translate(44 354) scale(1.15)">
+    <g transform="translate(0 0)">
+      <rect x="3" y="7" width="513" height="318" rx="24" fill="#061324" opacity=".5"/>
+      <rect width="513" height="318" rx="24" fill="#F7FAFC"/>
+      <path d="M24 0H489Q513 0 513 24V78H0V24Q0 0 24 0" fill="#FFE188"/>
+      <g transform="translate(24 22)" stroke="#2B2C23" stroke-width="2.6" fill="none" stroke-linejoin="round">
+        <path d="M8 3H28Q33 3 33 8V21Q33 26 28 26H16L7 33V26Q2 26 2 21V8Q2 3 8 3Z"/>
+        <path d="M10 12h15m-15 6h9" stroke-linecap="round"/>
+      </g>
+      <text x="73" y="48" font-size="26" textLength="412" lengthAdjust="spacingAndGlyphs" font-weight="700" fill="#142636">Что изменилось в расширении?</text>
+      <text x="26" y="120" font-size="22" fill="#354E62">Версия 1.2 → 1.3</text>
+      <text x="486" y="120" text-anchor="end" font-size="22" fill="#354E62">Rates · строка 2</text>
+      <rect x="25" y="140" width="463" height="50" rx="10" fill="#FFE6E2"/>
+      <rect x="25" y="197" width="463" height="50" rx="10" fill="#CAF5E5"/>
+      <g fill="none" stroke-linecap="round" stroke-width="3">
+        <path d="M45 165h16" stroke="#AD342B"/>
+        <path d="M45 222h16m-8-8v16" stroke="#006D53"/>
+      </g>
+      <g font-family="Consolas, DejaVu Sans Mono, monospace" font-size="25" font-weight="700">
+        <text x="83" y="174" fill="#8C302C">Return 1;</text>
+        <text x="83" y="231" fill="#005D45">Return 2;</text>
+      </g>
+      <g transform="translate(27 269)" stroke="#456279" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 2h12M9 2v8l-6 10q-.8 2 2 2h14q3 0 2-2l-6-10V2M7 14h10"/>
+      </g>
+      <text x="62" y="288" font-size="20" fill="#425B70">Учебный пример · два файла CFE</text>
+    </g>
+    </g>
+    <rect x="0" y="762" width="680" height="158" fill="#09192A" opacity=".56"/>
+    <path d="M0 762H680" stroke="#BCD4E4" opacity=".26"/>
+    <g transform="translate(45 780)">
+      <path d="m9 8-7 7 7 7m12-14 7 7-7 7M18 4l-6 22" stroke="#FFDA60" stroke-width="2.35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="42" y="23" textLength="101" lengthAdjust="spacingAndGlyphs" font-size="25" font-weight="600" fill="#EBF4FB">Код BSL</text>
+    </g>
+    <g transform="translate(227 780)">
+      <path d="m15 2 13 7-13 7L2 9l13-7ZM2 15l13 7 13-7M2 21l13 7 13-7" stroke="#70E2C8" stroke-width="2.35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="42" y="23" textLength="148" lengthAdjust="spacingAndGlyphs" font-size="25" font-weight="600" fill="#EBF4FB">Метаданные</text>
+    </g>
+    <g transform="translate(45 841)">
+      <path d="M5 4h20q2 0 2 2v18q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 11h24M11 11v15M7 7.5h.2M15 16h7m-7 5h4" stroke="#99C7FF" stroke-width="2.35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="42" y="23" textLength="253" lengthAdjust="spacingAndGlyphs" font-size="25" font-weight="600" fill="#EBF4FB">Управляемые формы</text>
+    </g>
+    <g transform="translate(378 841)">
+      <path d="M4 3v23h23M10 20v-6m7 6V6m7 14v-9" stroke="#CCB4FF" stroke-width="2.35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="42" y="23" textLength="166" lengthAdjust="spacingAndGlyphs" font-size="25" font-weight="600" fill="#EBF4FB">Отчёты и СКД</text>
+    </g>
+    <g transform="translate(466 780)">
+      <path d="M3 6h7V5a4 4 0 0 1 8 0v1h6v6h1a4 4 0 0 1 0 8h-1v7h-7v-1a4 4 0 0 0-8 0v1H3v-7h1a4 4 0 0 0 0-8H3Z" stroke="#FFAD86" stroke-width="2.35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="42" y="23" textLength="152" lengthAdjust="spacingAndGlyphs" font-size="25" font-weight="600" fill="#EBF4FB">Расширения</text>
+    </g>
+  </g>
+</svg>
