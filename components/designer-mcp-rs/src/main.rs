@@ -19,6 +19,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 use resource::extension;
+use resource::performance;
 use profile::Profile;
 use template::capabilities;
 use editor::live::change as live_change;
@@ -45,6 +46,7 @@ enum ReadProfile {
     ExtensionState(Box<storage::extension::Probe>),
     ExtensionTrial(Box<storage::extension::trial::Trial>),
     Layout(layout::Reader),
+    Performance(performance::Reader),
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
     Forms(Box<template::forms::Reader>),
@@ -71,6 +73,7 @@ impl ReadProfile {
             Self::ExtensionState(_) => storage::extension::NAME,
             Self::ExtensionTrial(_) => storage::extension::NAME,
             Self::Layout(_) => layout::INSPECT,
+            Self::Performance(_) => performance::NAME,
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
             Self::Forms(reader) => reader.primary(),
@@ -99,6 +102,7 @@ impl ReadProfile {
             Self::ExtensionState(_) => Err("CFE_ARGUMENTS_REJECTED"),
             Self::ExtensionTrial(_) => Err("CFE_ARGUMENTS_REJECTED"),
             Self::Layout(_) => Err("FORM_LAYOUT_ARGUMENTS_OR_SOURCE_REJECTED"),
+            Self::Performance(_) => Err("PFF_SCOPE"),
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
             Self::Forms(_) => Err("FORM_PACKAGE_SCOPE"),
@@ -280,6 +284,9 @@ impl Server {
                 return reader.call(name, a);
             }
         }
+        if let Some(ReadProfile::Performance(reader)) = &self.profile && name != STATUS {
+            return reader.call(name, a);
+        }
         if let Some(ReadProfile::Repository(reader)) = &self.profile {
             if reader.latest_enabled() && name != STATUS {
                 return reader.latest(name, &a).map_err(actions::failure);
@@ -401,6 +408,9 @@ impl Server {
             }
             if let Some(ReadProfile::Layout(reader)) = &self.profile {
                 status["form_layout"] = reader.status();
+            }
+            if let Some(ReadProfile::Performance(reader)) = &self.profile {
+                status["performanceFile"] = reader.status();
             }
             if let Some(ReadProfile::Resources(reader)) = &self.profile {
                 status["resourcePackage"] = reader.status();
@@ -607,6 +617,9 @@ impl ServerHandler for Server {
                 return reader.tool(name);
             }
         }
+        if let Some(ReadProfile::Performance(_)) = &self.profile && name != STATUS {
+            return (name == performance::NAME).then(performance::tool);
+        }
         if let Some(ReadProfile::Repository(reader)) = &self.profile {
             if reader.latest_enabled() && name != STATUS {
                 return actions::latest::tool(name);
@@ -684,6 +697,7 @@ impl ServerHandler for Server {
                 .chain([extension::COMPARE,storage::extension::NAME])
                 .chain([storage::extension::trial::APPLY])
                 .chain(layout::TOOLS)
+                .chain([performance::NAME])
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
                 .chain(template::forms::TOOLS)
@@ -887,6 +901,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (Some(ReadProfile::ExtensionState(Box::new(storage::extension::Probe::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--extension-compare") {
             (Some(ReadProfile::Extension(Box::new(extension::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--performance-file") {
+            (Some(ReadProfile::Performance(performance::Reader::open(&args)?)), None)
         } else if args.first().is_some_and(|s| s == "--form-layout") {
             (
                 Some(ReadProfile::Layout(layout::Reader::open(&args)?)),

@@ -51,6 +51,10 @@ fn tree(data: &[u8]) -> Check<Node<'_>> {
 }
 
 fn parse_tree(data: &[u8], managed: bool) -> Check<Node<'_>> {
+    parse_limited(data, managed, 8192)
+}
+
+fn parse_limited(data: &[u8], managed: bool, mut budget: u32) -> Check<Node<'_>> {
     fn parse<'a>(s: &mut &'a str, depth: u32, left: &mut u32, managed: bool) -> Check<Node<'a>> {
         need(depth < 32 && *left > 0, "TREE_BOUNDS")?;
         *left -= 1;
@@ -111,7 +115,7 @@ fn parse_tree(data: &[u8], managed: bool) -> Check<Node<'_>> {
         }
     }
     let mut s = utf8(data)?;
-    let result = parse(&mut s, 0, &mut 8192, managed)?;
+    let result = parse(&mut s, 0, &mut budget, managed)?;
     need(
         s.trim().is_empty() && matches!(result, List(_)),
         "TREE_TRAILING",
@@ -208,6 +212,7 @@ pub fn module_name(data: &[u8], id: &str) -> Check<String> {
 }
 
 pub(crate) mod extension;
+pub(crate) mod performance;
 
 const END: usize = 0x7fffffff;
 pub(crate) fn pair(data: &[u8]) -> Check<BTreeMap<String, Vec<u8>>> {
