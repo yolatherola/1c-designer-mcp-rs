@@ -74,6 +74,7 @@ struct Settings {
     actor_sha256: String,
     targets: [Target; 2],
     actions: Option<actions::Plan>,
+    latest: Option<actions::latest::Grant>,
 }
 pub(crate) struct Reader {
     path: PathBuf,
@@ -86,10 +87,11 @@ fn checked(path: &Path, pin: &str) -> Check<Value> {
 impl Reader {
     pub fn open(args: &[OsString]) -> Check<Self> {
         need(
-            args.len() == 4
+            args.len() == if args.first().is_some_and(|s| s == "--repository-latest") { 12 } else { 4 }
                 && (args[0] == "--repository-captures"
                     || args[0] == "--repository-actions"
-                    || args[0] == "--repository-change")
+                    || args[0] == "--repository-change"
+                    || args[0] == "--repository-latest")
                 && args[2] == "--sha256",
             "REPOSITORY_OPTIONS",
         )?;
@@ -112,14 +114,18 @@ impl Reader {
                 }),
             "REPOSITORY_SCOPE",
         )?;
-        let reader = Self { path, pin, p };
+        let mut reader = Self { path, pin, p };
         need(
-            reader.p.actions.is_some() == (args[0] != "--repository-captures")
+            reader.p.actions.is_some() == (args[0] == "--repository-actions" || args[0] == "--repository-change")
+                && reader.p.latest.is_some() == (args[0] == "--repository-latest")
                 && reader.change_enabled() == (args[0] == "--repository-change"),
             "REPOSITORY_MODE",
         )?;
         if let Some(plan) = &reader.p.actions {
             plan.validate(&reader.p)?;
+        }
+        if reader.latest_enabled() {
+            reader.bind_latest(args)?;
         }
         reader.check()?;
         Ok(reader)

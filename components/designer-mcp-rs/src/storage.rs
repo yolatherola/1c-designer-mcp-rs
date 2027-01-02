@@ -440,9 +440,43 @@ pub fn read<R: Read + Seek>(file: &mut R, id: &str, platform: &str) -> Check<Val
     selected(file, id, platform, None)
 }
 
-// The closed fixture has a materialized saved module on each side. Its original
-// database has the old module applied, and the newly bound peer has neither
-// resource applied. A partial descriptor/text pair is never evidence of absence.
+// The captured training document has exactly one object module. An absent
+// saved pair inherits the applied pair. Reject partial or divergent overlays.
+pub(crate) fn protected_document<R: Read + Seek>(file: &mut R, id: &str) -> Check<Value> {
+    let mut s = Source::new(file)?;
+    let mut result = json!({});
+    for (table, index) in [("CONFIG", INDEX), ("CONFIGSAVE", "BYNAMENO_CONFIGSAVE")] {
+        let t = Config::table(&mut s, table, index)?;
+        let mut rows = BTreeMap::new();
+        for key in [
+            id.to_owned(),
+            format!("{id}.0"),
+            format!("{id}.1"),
+            format!("{id}.2"),
+            format!("{id}.3"),
+        ] {
+            if t.record(&mut s, &key, false)?.is_some() {
+                rows.insert(key.clone(), hash(&t.inflate(&mut s, &key, 65536)?));
+            }
+        }
+        if table == "CONFIGSAVE" && rows.is_empty() {
+            continue;
+        }
+        need(
+            rows.contains_key(id) && rows.contains_key(&format!("{id}.0")) && rows.len() == 2,
+            "DOCUMENT_RESOURCES",
+        )?;
+        if table == "CONFIG" {
+            result = json!(rows);
+        } else {
+            need(result == json!(rows), "DOCUMENT_OVERRIDE")?;
+        }
+    }
+    s.verify()?;
+    Ok(result)
+}
+
+// A partial descriptor/text pair is never evidence of absence.
 pub(crate) fn repository_module<R: Read + Seek>(
     file: &mut R,
     id: &str,

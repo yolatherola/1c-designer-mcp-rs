@@ -281,6 +281,9 @@ impl Server {
             }
         }
         if let Some(ReadProfile::Repository(reader)) = &self.profile {
+            if reader.latest_enabled() && name != STATUS {
+                return reader.latest(name, &a).map_err(actions::failure);
+            }
             if reader.actions_enabled()
                 && matches!(
                     name,
@@ -442,6 +445,10 @@ impl Server {
             if captures {
                 status["repository_operations"] = json!({"configured":true,"readOnly":true,"artificialFileDB":true,"durable_status_tool":null,"tools":[CAPTURE],"automaticRetry":false,"closeUnknown":self.unknown.load(Ordering::Acquire)});
                 if let Some(ReadProfile::Repository(reader)) = &self.profile {
+                    if reader.latest_enabled() {
+                        status["repository_operations"]=json!({"configured":true,"artificialFileDB":true,"readOnly":false,
+                            "tools":actions::latest::TOOLS,"automaticRetry":false,"durable_status_tool":actions::latest::STATUS});
+                    }
                     if let Some(mut actions) = reader.action_status() {
                         actions["closeUnknown"] = self.unknown.load(Ordering::Acquire).into();
                         status["repository_operations"] = actions;
@@ -601,6 +608,9 @@ impl ServerHandler for Server {
             }
         }
         if let Some(ReadProfile::Repository(reader)) = &self.profile {
+            if reader.latest_enabled() && name != STATUS {
+                return actions::latest::tool(name);
+            }
             if reader.actions_enabled() && name != STATUS && name != CAPTURE {
                 return reader.action_tool(name);
             }
@@ -665,6 +675,7 @@ impl ServerHandler for Server {
             [STATUS, READ, MODULE, CAPTURE]
                 .into_iter()
                 .chain([runtime::TOOL, capabilities::TOOL, editor::identity::TOOL])
+                .chain(actions::latest::TOOLS)
                 .chain(editor::TOOLS)
                 .chain(editor::live::TOOLS)
                 .chain([live_change::APPLY])
@@ -811,7 +822,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             s == "--repository-captures"
                 || s == "--repository-actions"
                 || s == "--repository-change"
+                || s == "--repository-latest"
         }) {
+            if args[0] == "--repository-latest" && identity.is_none() {
+                return Err("LATEST_RUNTIME_REQUIRED".into());
+            }
             (
                 Some(ReadProfile::Repository(Box::new(repository::Reader::open(
                     &args,

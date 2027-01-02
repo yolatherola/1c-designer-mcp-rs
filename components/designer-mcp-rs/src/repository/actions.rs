@@ -1,6 +1,7 @@
 //! Explicit, separately permitted operations on one new artificial pair.
 //! A durable, exclusive claim precedes every launch. Nothing resumes an incomplete job.
 use super::*;
+pub(crate) mod latest;
 use crate::{
     owner::Process,
     profile::{bounded, single_file},
@@ -1029,6 +1030,7 @@ mod tests {
                 actor_sha256: String::new(),
                 targets: [target(MODULE), target(DOCUMENT)],
                 actions: Some(sample()),
+                latest: None,
             },
         };
         let p = sample();
