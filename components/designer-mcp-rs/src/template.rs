@@ -167,7 +167,7 @@ impl Profile {
 
 // Deny replacement and writing through the last check of this request.
 // The trusted roots are local and every file must be a single, regular entry.
-fn locked(path: &std::path::Path, pin: &str, max: u64, held: &mut Vec<std::fs::File>) -> Check<Vec<u8>> {
+pub(crate) fn locked(path: &std::path::Path, pin: &str, max: u64, held: &mut Vec<std::fs::File>) -> Check<Vec<u8>> {
     use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
     local(path).map_err(|_| DRIFT)?;

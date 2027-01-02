@@ -1,4 +1,5 @@
-//! Bounded read of a single, granted 8.3.18 training extension. Never starts 1C.
+//! Bounded reads of a single 8.3.18 training extension. Only the separate trial profile starts 1C.
+pub(crate) mod trial;
 use super::*;
 use crate::{
     profile::{hex, local, pinned, single_file, uuid},

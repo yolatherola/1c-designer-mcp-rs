@@ -43,6 +43,7 @@ enum ReadProfile {
     Clients(platform::Clients),
     Extension(Box<extension::Reader>),
     ExtensionState(Box<storage::extension::Probe>),
+    ExtensionTrial(Box<storage::extension::trial::Trial>),
     Layout(layout::Reader),
     Template(Box<template::Reader>),
     Modules(Box<template::modules::Reader>),
@@ -68,6 +69,7 @@ impl ReadProfile {
             Self::Verified(_) => MODULE,
             Self::Extension(_) => extension::COMPARE,
             Self::ExtensionState(_) => storage::extension::NAME,
+            Self::ExtensionTrial(_) => storage::extension::NAME,
             Self::Layout(_) => layout::INSPECT,
             Self::Template(reader) => reader.primary(),
             Self::Modules(reader) => reader.primary(),
@@ -95,6 +97,7 @@ impl ReadProfile {
             Self::Closed(p) => p.read(id),
             Self::Extension(_) => Err("CFE_ARGUMENTS_REJECTED"),
             Self::ExtensionState(_) => Err("CFE_ARGUMENTS_REJECTED"),
+            Self::ExtensionTrial(_) => Err("CFE_ARGUMENTS_REJECTED"),
             Self::Layout(_) => Err("FORM_LAYOUT_ARGUMENTS_OR_SOURCE_REJECTED"),
             Self::Template(_) => Err("TEMPLATE_SCOPE"),
             Self::Modules(_) => Err("MODULE_PACKAGE_SCOPE"),
@@ -257,6 +260,9 @@ impl Server {
                 return reader.call(name, a).map_err(|code| json!({"code":code}));
             }
         }
+        if let Some(ReadProfile::ExtensionTrial(reader)) = &self.profile && name != STATUS {
+            return reader.invoke(name,a);
+        }
         if let Some(ReadProfile::ExtensionState(reader)) = &self.profile && name != STATUS {
             return if name == storage::extension::NAME { reader.call(&a) } else { Err("CFE_ARGUMENTS_REJECTED") }
                 .map_err(|code| json!({"code":code,"status":"refused","resultKnown":true,
@@ -380,6 +386,9 @@ impl Server {
             }
             if let Some(ReadProfile::Clients(clients)) = &self.profile {
                 status["clientPlatforms"] = clients.status();
+            }
+            if matches!(self.profile, Some(ReadProfile::ExtensionTrial(_))) {
+                status["extensionTrial"]=json!({"configured":true,"scoped":true,"automaticRetry":false});
             }
             if matches!(self.profile, Some(ReadProfile::ExtensionState(_))) {
                 status["extensionState"]=json!({"configured":true,"readOnly":true,"applyAuthorized":false});
@@ -577,6 +586,9 @@ impl ServerHandler for Server {
                 return reader.tool(name);
             }
         }
+        if let Some(ReadProfile::ExtensionTrial(reader)) = &self.profile && name != STATUS {
+            return reader.trial_tool(name);
+        }
         if matches!(self.profile, Some(ReadProfile::ExtensionState(_))) && name != STATUS {
             return (name == storage::extension::NAME).then(storage::extension::tool);
         }
@@ -659,6 +671,7 @@ impl ServerHandler for Server {
                 .chain([editor::COMPILE])
                 .chain(metadata::TOOLS)
                 .chain([extension::COMPARE,storage::extension::NAME])
+                .chain([storage::extension::trial::APPLY])
                 .chain(layout::TOOLS)
                 .chain(template::TOOLS)
                 .chain(template::modules::ADDITIONAL)
@@ -850,6 +863,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (Some(ReadProfile::Head(Box::new(repository::head::Reader::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--report-placement") {
             (Some(ReadProfile::Placement(Box::new(placement::Reader::open(&args)?))), None)
+        } else if args.first().is_some_and(|s| s == "--extension-trial") {
+            if identity.is_none() {
+                return Err("CFE_TRIAL_RUNTIME_REQUIRED".into());
+            }
+            (Some(ReadProfile::ExtensionTrial(Box::new(storage::extension::trial::Trial::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--extension-state") {
             (Some(ReadProfile::ExtensionState(Box::new(storage::extension::Probe::open(&args)?))), None)
         } else if args.first().is_some_and(|s| s == "--extension-compare") {

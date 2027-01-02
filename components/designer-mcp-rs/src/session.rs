@@ -318,11 +318,15 @@ fn resolver(install: &Value, assets: &BTreeMap<String, String>) -> Check<bool> {
 }
 
 fn runtime(root: &Path, assets: &BTreeMap<String, String>) -> Check<PathBuf> {
-    let profile = parse(&pinned(
+    approved_runtime(&pinned(
         &root.join(RUNTIME),
         assets.get(RUNTIME).ok_or("RUNTIME_PIN")?,
         16384,
-    )?)?;
+    )?)
+}
+
+pub(crate) fn approved_runtime(bytes: &[u8]) -> Check<PathBuf> {
+    let profile = parse(bytes)?;
     need(
         profile.as_object().is_some_and(|m| m.len() == 5)
             && profile["schemaVersion"] == 1

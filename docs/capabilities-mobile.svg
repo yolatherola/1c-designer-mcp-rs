@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="680" height="1116" viewBox="0 0 680 1116" role="img" aria-labelledby="title summary">
   <title id="title">Конфигуратор 1С + ИИ · MCP на Rust 0.1.0 · В разработке</title>
-  <desc id="summary">Правка BSL в памяти открытого Конфигуратора без выгрузки и загрузки конфигурации, без Снегопата и Core.As. Проверено на учебном стенде 8.3.18.1208 x86. Для 8.3.27.1859 x64 в разработке. Локально доступны поиск по BSL, сравнение CFE и подготовка правок. На стенде доступны обмен файлами по списку объектов и проверка версии расширения в базе.</desc>
+  <desc id="summary">Правка BSL в памяти открытого Конфигуратора без выгрузки и загрузки конфигурации, без Снегопата и Core.As. Проверено на учебном стенде 8.3.18.1208 x86. Для 8.3.27.1859 x64 в разработке. Локально доступны поиск по BSL, сравнение CFE и подготовка правок. На стенде доступны обмен файлами по списку объектов и проверка обновления расширения в отдельном клиенте.</desc>
   <defs>
     <linearGradient id="ink" x1="0" x2="1" y1=".55" y2=".15">
       <stop stop-color="#0E1D32"/><stop offset=".58" stop-color="#112B42"/><stop offset="1" stop-color="#174459"/>
@@ -73,7 +73,7 @@
     <g transform="translate(45 1022)">
       <path d="M2 9h25m-6-6 6 6-6 6M28 21H3m6 6-6-6 6-6" transform="scale(1.2)" stroke="#99C7FF" stroke-width="2.35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
       <text x="54" y="28" font-size="30" font-weight="700" fill="#F2F9FF">База 1С · стенд</text>
-      <text x="54" y="62" font-size="26" fill="#C5D9EA">Обмен файлами и версии CFE</text>
+      <text x="54" y="62" font-size="26" fill="#C5D9EA">Обмен файлами и проверка CFE</text>
     </g>
   </g>
 </svg>
