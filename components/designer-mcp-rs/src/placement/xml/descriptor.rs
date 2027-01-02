@@ -1,5 +1,6 @@
 //! Validate an explicit descriptor edit and rebuild it on the saved bytes.
 pub(crate) mod tabular;
+pub(crate) mod boolean;
 use super::{Check, Files, Hashes, MD, document, name, need, object, one, same, text, utf8};
 use crate::template::descriptor::Kind;
 use roxmltree::{Document, Node};

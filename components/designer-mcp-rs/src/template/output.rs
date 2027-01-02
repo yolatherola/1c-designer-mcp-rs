@@ -23,7 +23,7 @@ const EXISTS: &str = "TEMPLATE_DESTINATION_UNAVAILABLE";
 const REVIEW: &str = "TEMPLATE_BUNDLE_MISMATCH";
 const UNKNOWN: &str = "TEMPLATE_BUNDLE_OUTCOME_UNKNOWN";
 
-#[derive(Deserialize)]
+#[derive(Clone,Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Grant {
     directory: PathBuf,

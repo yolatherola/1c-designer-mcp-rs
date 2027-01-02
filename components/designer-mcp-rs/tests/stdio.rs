@@ -7,6 +7,8 @@ mod forms;
 mod nested;
 #[path = "stdio/descriptor.rs"]
 mod descriptor;
+#[path = "stdio/boolean.rs"]
+mod boolean;
 #[path = "stdio/resources.rs"]
 mod resources;
 #[path = "stdio/templates.rs"]

@@ -78,6 +78,8 @@ A separate `--apply-nested-form-creation` profile runs on two closed training Fi
 
 Run `cargo test --release --locked --test stdio descriptor::` in the component directory. The offline tests cover resetting a catalog default form, assigning a secondary document form and adding three members to a subsystem. The [preparation profile](components/designer-mcp-rs/README.md) creates a local bundle without importing it. A separate training FileDB check used 8.3.18.1208 x86. Only synthetic XML 2.20 was tested for the 8.3.27.1859 x64 target.
 
+The [Boolean constant tests](components/designer-mcp-rs/tests/stdio/boolean.rs) exercise a pinned draft and an independent role policy. Run `cargo test --release --locked --test stdio boolean` from the component directory without 1C. A separate 8.3.18.1208 x86 training database is required for native verification. Preparation grants no capture or deployment rights.
+
 The [document section example](components/designer-mcp-rs/examples/prepare_section.rs) runs without 1C. From the component directory, run `cargo build --release --locked` followed by `cargo run --release --locked --example prepare_section`. It adds order lines with a product reference and checks the package in a second MCP process. Only the document is included. Capture and application require a separate 8.3.18.1208 x86 training environment.
 
 The [capture profile](components/designer-mcp-rs/README.md#захват-перед-изменением-свойств) checks the selected parents and captures them in one request without child forms. Loading requires a separate grant tied to the capture receipt. Offline tests cover permission boundaries and incomplete journals.

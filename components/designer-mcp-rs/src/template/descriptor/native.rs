@@ -25,26 +25,34 @@ pub(super) struct Grant {
 
 impl Grant {
     pub(super) fn validate(&self,r:&Reader)->Check<()> {
-        let root=&self.root;
         let stage=match r.input.kind {
             Kind::CatalogDefaultReset=>"catalog",
             Kind::DocumentAuxiliaryObjectForm=>"document",
             Kind::SectionNavigation=>"materials",
             Kind::DocumentTabularSection=>"tabular",
         };
+        self.paths(stage,&r.path,&r.input.saved_root,&r.input.source_root,&r.input.version,&r.out)
+    }
+
+    pub(super) fn paths(&self,stage:&str,path:&Path,saved:&Path,source:&Path,version:&str,out:&output::Destination)->Check<()> {
+        let root=&self.root;
         local(root)?;
         need(root.parent().and_then(Path::file_name).is_some_and(|s|s=="descriptor-acceptance")
             && root.file_name().and_then(|s|s.to_str()).is_some_and(|s|hex(s,32))
-            && r.path==root.join(format!("{stage}-profile.json"))
-            && r.input.saved_root==root.join(stage) && r.input.version=="2.11"
-            && r.input.source_root==root.join(format!("{stage}-selected"))
-            && r.out.manifest_path()==root.join(format!("{stage}-out")).join(&r.out.change).join("bundle.json")
+            && path==root.join(format!("{stage}-profile.json"))
+            && saved==root.join(stage) && version=="2.11"
+            && source==root.join(format!("{stage}-selected"))
+            && out.manifest_path()==root.join(format!("{stage}-out")).join(&out.change).join("bundle.json")
             && hex(&self.owner_sha256,64) && hex(&self.owner_birth,16)
             && !self.database_id.contains(&0),OWNER)
     }
 
     pub(super) fn slot(&self,r:&Reader)->PathBuf {
-        self.root.join(format!("read-{}",r.out.change))
+        self.read_slot(&r.out)
+    }
+
+    pub(super) fn read_slot(&self,out:&output::Destination)->PathBuf {
+        self.root.join(format!("read-{}",out.change))
     }
 
     fn inspect(&self,live:&Process)->Check<()>{
@@ -98,7 +106,12 @@ impl Grant {
 
     pub(super) fn verify(&self,r:&Reader,selectors:&[String],intent:&str,claimed:bool,
         held:&mut Vec<File>)->Check<Value>{
-        let dir=self.slot(r);
+        self.read_selected(&r.out,&r.input.saved,selectors,intent,claimed,held)
+    }
+
+    pub(super) fn read_selected(&self,out:&output::Destination,saved:&Hashes,selectors:&[String],
+        intent:&str,claimed:bool,held:&mut Vec<File>)->Check<Value>{
+        let dir=self.read_slot(out);
         let owner:Value=serde_json::from_slice(&locked(&self.root.join("owner.json"),
             &self.owner_sha256,LIMIT,held)?).map_err(|_|OWNER)?;
         let pid=owner["owner"].as_u64().and_then(|v|u32::try_from(v).ok()).ok_or(OWNER)?;
@@ -122,10 +135,10 @@ impl Grant {
         let process=dir.join("process.json");
         let pin=sha256(&bounded(&process,LIMIT)?);
         locked(&process,&pin,LIMIT,held)?;
-        load_exact(&dir.join("snapshot"),&r.input.saved,held)?;
-        inventory(&dir.join("snapshot"),&r.input.saved,held)?;
+        load_exact(&dir.join("snapshot"),saved,held)?;
+        inventory(&dir.join("snapshot"),saved,held)?;
         let receipt=json!({"intent":intent,"listSha256":list_pin,"processSha256":pin,
-            "exitCode":0,"closed":true,"saved":r.input.saved,"fullExports":0,"configurationWrites":0});
+            "exitCode":0,"closed":true,"saved":saved,"fullExports":0,"configurationWrites":0});
         let data=serde_json::to_vec(&receipt).map_err(|_|UNKNOWN)?;
         Ok(json!(record("verified.json",&data,held)?))
     }

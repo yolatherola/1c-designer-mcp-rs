@@ -8,6 +8,7 @@ use serde_json::{Value,json};
 use std::{collections::{BTreeMap,BTreeSet},ffi::OsString,fs::{self,File},path::{Path,PathBuf},sync::Mutex};
 
 mod native;
+pub(crate) mod boolean;
 mod apply;
 mod job;
 mod capture;
