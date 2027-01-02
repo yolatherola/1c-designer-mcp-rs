@@ -30,6 +30,7 @@ impl Grant {
             Kind::CatalogDefaultReset=>"catalog",
             Kind::DocumentAuxiliaryObjectForm=>"document",
             Kind::SectionNavigation=>"materials",
+            Kind::DocumentTabularSection=>"tabular",
         };
         local(root)?;
         need(root.parent().and_then(Path::file_name).is_some_and(|s|s=="descriptor-acceptance")

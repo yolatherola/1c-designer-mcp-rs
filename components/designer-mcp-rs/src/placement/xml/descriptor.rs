@@ -1,4 +1,5 @@
 //! Validate an explicit descriptor edit and rebuild it on the saved bytes.
+pub(crate) mod tabular;
 use super::{Check, Files, Hashes, MD, document, name, need, object, one, same, text, utf8};
 use crate::template::descriptor::Kind;
 use roxmltree::{Document, Node};
@@ -154,6 +155,7 @@ impl Request<'_>{
             let raw=utf8(bytes)?;
             let mut edits=Vec::new();
             match self.kind {
+                Kind::DocumentTabularSection=>return Err(BAD),
                 Kind::CatalogDefaultReset=>{
                     let old=plain(one(props,"DefaultObjectForm")?)?;
                     need(old.is_empty() || types.contains_key(old),"UNREGISTERED_OBJECT_FORM")?;

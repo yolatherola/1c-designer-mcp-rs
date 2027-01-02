@@ -2,6 +2,9 @@
 
 ## 2027-01-02
 
+- Added `prepare_document_tabular_section` and the offline `prepare_section` example. The example creates synthetic XML, checks the package in another process and prints the output path. The referenced catalog stays outside the package.
+- Added `apply_document_tabular_section` for an isolated 8.3.18.1208 x86 training pair with verified document capture. The pending comparison must show exactly the new section and its field. XML 2.20 has synthetic preparation tests only.
+
 ### Захват родителей / Parent capture
 
 - Добавлен отдельный захват родителей для трёх видов пакетов свойств на учебной паре. Сервер сверяет владельцев и сохранённый состав, сохраняет результат для чтения без 1С и требует квитанцию при загрузке.

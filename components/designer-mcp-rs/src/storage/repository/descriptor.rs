@@ -14,6 +14,7 @@ pub(crate) enum Ownership { Held, Free, Acquired }
 pub(crate) struct Scope<'a>{
     pub root:&'a str,
     pub ids:&'a Hashes,
+    pub targets:&'a [String],
     pub neighbor:&'a str,
     pub neighbor_id:&'a str,
     pub actors:&'a [String;2],
@@ -69,7 +70,7 @@ impl Scope<'_>{
         };
         confirm(self.neighbor,self.neighbor_id,"foreign")?;
         for (name,id) in self.ids {
-            confirm(name,id,if ownership==Ownership::Free || name.contains(".Form."){"free"}else{"owned"})?;
+            confirm(name,id,if ownership==Ownership::Free || !self.targets.contains(name){"free"}else{"owned"})?;
         }
         store.verify()?;
         second.verify()?;
@@ -92,17 +93,18 @@ impl Scope<'_>{
             }
             let changed=match phase {Phase::Before=>false,Phase::Loaded=>main,Phase::Applied=>!main};
             for (name,id) in self.ids {
+                let writable=changed && self.targets.contains(name);
                 let form=name.contains(".Form.");
                 let body=format!("{id}.0");
                 let with_body=form || self.modules.contains_key(id);
-                let present=!main || (changed && !form);
+                let present=!main || writable;
                 let count=if present {1+usize::from(with_body)}else{0};
                 let prefix=Config::name_prefix(id)?;
                 need(t.names.iter().filter(|(k,_)|k.starts_with(&prefix)).count()==count,LAYERS)?;
                 if !present {continue;}
                 let descriptor=t.inflate(s,id,MAX_SOURCE)?;
                 let digest=hash(&descriptor);
-                if changed && !form {
+                if writable {
                     need(self.baseline.get(id)!=Some(&digest)
                         && descriptor.windows(id.len()).any(|part|part==id.as_bytes()),LAYERS)?;
                     mutations.insert(id.clone(),digest);
@@ -116,7 +118,7 @@ impl Scope<'_>{
                         // Designer can rewrite the surrounding container without changing BSL.
                         need(self.modules.get(id)==Some(&hash(&resource::module(&bytes)?)),MODULE)?;
                     }
-                    if changed && !form {mutations.insert(body,digest);}
+                    if writable {mutations.insert(body,digest);}
                     else {need(self.baseline.get(&body)==Some(&digest),LAYERS)?;}
                 }
             }

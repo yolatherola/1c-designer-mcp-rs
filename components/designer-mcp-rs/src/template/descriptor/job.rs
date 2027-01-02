@@ -20,7 +20,7 @@ fn exact(dir:&Path,expected:&Hashes)->Check<()> {
     load_exact(dir,expected,&mut Vec::new()).map(|_|()).map_err(|_|SNAPSHOT)
 }
 
-fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String])->Check<()> {
+fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String],section:Option<&xml::tabular::Section>)->Check<()> {
     need(data.starts_with(&[255,254]) && data.len()%2==0,PENDING)?;
     let words=data[2..].chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])).collect::<Vec<_>>();
     let text=String::from_utf16(&words).map_err(|_|PENDING)?;
@@ -34,6 +34,14 @@ fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String])
     if pending {
         let config=format!("- ***Конфигурация.{configuration}");
         need(lines.next()==Some(config.as_str()),PENDING)?;
+        if let Some(section)=section {
+            let doc=targets.first().and_then(|v|v.strip_prefix("Document.")).ok_or(PENDING)?;
+            let table=format!("Документ.{doc}.ТабличнаяЧасть.{}",section.section_name);
+            let expected=[format!("- ***Документ.{doc}"),format!("- <--{table}"),
+                format!("- <--{table}.Реквизит.{}",section.field_name)];
+            return need(kind==Kind::DocumentTabularSection && targets.len()==1
+                && lines.eq(expected.iter().map(String::as_str)),PENDING);
+        }
         let mut want=BTreeMap::new();
         for target in targets {
             let (ty,leaf)=target.split_once('.').ok_or(PENDING)?;
@@ -45,6 +53,7 @@ fn brief(data:&[u8],pending:bool,configuration:&str,kind:Kind,targets:&[String])
                 _=>return Err(PENDING),
             };
             let changes:&[&str]=match kind {
+                Kind::DocumentTabularSection=>return Err(PENDING),
                 Kind::CatalogDefaultReset=>&["Способ редактирования","Основная форма объекта"],
                 Kind::DocumentAuxiliaryObjectForm=>&["Дополнительная форма объекта"],
                 Kind::SectionNavigation if ty=="Subsystem"=>&["Состав"],
@@ -110,8 +119,7 @@ impl<'a> Job<'a> {
         let before=p.saved.clone();
         let old=load_exact(&p.saved_root,&before,&mut held)?;
         let local=load_exact(&p.source_root,&p.selected,&mut held)?;
-        let package=xml::Request{kind:p.kind,targets:&p.targets,ids:&p.ids,form:p.form.as_deref(),
-            version:&p.version}.build(&old,&local)?;
+        let package=p.package(&reader.out.change,&old,&local)?;
         need(package.selectors==authority.selectors,DENIED)?;
         // A catalog update needs both changes so that the pending difference is exact.
         if p.kind==Kind::CatalogDefaultReset {
@@ -166,7 +174,7 @@ impl<'a> Job<'a> {
         let observed=with_held(open("database/1Cv8.1CD")?,|db|with_held(open("peer/1Cv8.1CD")?,|other|
             with_held(open("repository/1cv8ddb.1CD")?,|repo|{
                 need([database_id(db)?,database_id(other)?,database_id(repo)?]==g.files,OWNER)?;
-                Scope{root:&g.root_uuid,ids:&p.ids,neighbor:&g.neighbor,neighbor_id:&g.neighbor_uuid,
+                Scope{root:&g.root_uuid,ids:&p.ids,targets:&p.targets,neighbor:&g.neighbor,neighbor_id:&g.neighbor_uuid,
                     actors:&g.actors,captures:&g.captures,baseline:&g.baseline,
                     modules:&self.authority.modules}.verify(db,other,repo,phase,ownership)
             })))?;
@@ -264,7 +272,7 @@ impl<'a> Job<'a> {
         let pin=sha256(&data);
         locked(&dst,&pin,LIMIT,&mut self.held)?;
         let p=&self.reader.input;
-        brief(&data,phase==Phase::Loaded,&self.authority.g.configuration,p.kind,&p.targets)?;
+        brief(&data,phase==Phase::Loaded,&self.authority.g.configuration,p.kind,&p.targets,p.tabular.as_ref())?;
         self.journal.insert(rel,pin);
         Ok(())
     }
@@ -314,10 +322,15 @@ impl<'a> Job<'a> {
             self.compare("equal",Phase::Applied)?;
             self.inspect(Phase::Applied)?;
         } else {self.inspect(Phase::Loaded)?;}
-        Ok(json!({"state":if apply {"Succeeded"}else{"Loaded"},"databaseApplied":apply,
+        let mut result=json!({"state":if apply {"Succeeded"}else{"Loaded"},"databaseApplied":apply,
             "loadedReceipt":current["receiptSha256"],"observation":self.observed,
             "journal":self.journal,"verifiedFiles":self.saved,"captureReleased":false,
-            "loadedThisRequest":!self.finish,"captureObjects":p.targets,"fullExports":0,"childrenUnchanged":true}))
+            "loadedThisRequest":!self.finish,"captureObjects":p.targets,"fullExports":0,"childrenUnchanged":p.tabular.is_none()});
+        if let Some(t)=&p.tabular {
+            result["added"]=t.details(&self.reader.out.change,&p.ids[&p.targets[0]]);
+            result["existingChildrenUnchanged"]=json!(true);
+        }
+        Ok(result)
     }
 }
 
@@ -338,7 +351,7 @@ mod tests {
     fn one_changed_parent_cannot_hide_a_neighbor_or_child(){
         let targets=["Catalog.Demo".to_owned()];
         let diff="- ***Конфигурация.Demo\n- ***Справочник.Demo\n- Способ редактирования - Изменено\n- Основная форма объекта - Изменено";
-        let check=|s:&str,pending|brief(&report(s),pending,"Demo",Kind::CatalogDefaultReset,&targets);
+        let check=|s:&str,pending|brief(&report(s),pending,"Demo",Kind::CatalogDefaultReset,&targets,None);
         check(diff,true).unwrap();
         check("",false).unwrap();
         for other in [format!("{diff}\n- ***Справочник.Other"),format!("{diff}\n- <--Справочник.Demo.Форма.New"),
@@ -351,13 +364,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_planned_section_and_field_can_be_pending(){
+        let targets=["Document.Order".to_owned()];
+        let section=xml::tabular::Section{catalog:"Catalog.Goods".into(),section_name:"Lines".into(),field_name:"Item".into()};
+        let check=|s:&str|brief(&report(s),true,"Demo",Kind::DocumentTabularSection,&targets,Some(&section));
+        let diff="- ***Конфигурация.Demo\n- ***Документ.Order\n- <--Документ.Order.ТабличнаяЧасть.Lines\n- <--Документ.Order.ТабличнаяЧасть.Lines.Реквизит.Item";
+        check(diff).unwrap();
+        for other in [format!("{diff}\n- ***Справочник.Goods"),diff.replace("Lines","Other"),
+            diff.replace("Item","Other"),diff.rsplit_once('\n').unwrap().0.to_owned(),
+            format!("{diff}\n- <--Документ.Order.ТабличнаяЧасть.Lines.Реквизит.More")]{
+            assert!(check(&other).is_err());
+        }
+    }
+
+    #[test]
     fn membership_change_requires_every_selected_parent_exactly_once(){
         let targets=["Catalog.A","Document.B","Document.C","Document.D","Report.E","Subsystem.F"].map(str::to_owned);
         let mut diff="- ***Конфигурация.Demo\n- ***Подсистема.F\n- Состав - Изменено".to_owned();
         for name in ["Отчет.E","Документ.B","Документ.C","Справочник.A","Документ.D"] {
             diff.push_str(&format!("\n- ***{name}\n- Использовать стандартные команды - Изменено"));
         }
-        let check=|s:&str|brief(&report(s),true,"Demo",Kind::SectionNavigation,&targets);
+        let check=|s:&str|brief(&report(s),true,"Demo",Kind::SectionNavigation,&targets,None);
         check(&diff).unwrap();
         for bad in [diff.replace("Документ.D","Документ.C"),diff.replace("Состав","Имя"),
             diff.split("\n- ***Отчет").next().unwrap().to_owned()]{

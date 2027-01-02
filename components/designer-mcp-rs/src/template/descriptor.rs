@@ -14,8 +14,9 @@ mod capture;
 pub(crate) use apply::FINISH;
 type Hashes=BTreeMap<String,String>;
 type Files=BTreeMap<String,Vec<u8>>;
-pub const TOOLS:[&str;3]=["prepare_catalog_default_reset","prepare_document_auxiliary_object_form",
-    "prepare_materials_section_navigation"];
+pub const TOOLS:[&str;4]=["prepare_catalog_default_reset","prepare_document_auxiliary_object_form",
+    "prepare_materials_section_navigation","prepare_document_tabular_section"];
+pub(crate) const APPLY_SECTION:&str="apply_document_tabular_section";
 const STATUS:&str="mixed_package_status";
 const PROFILE:&str="DESCRIPTOR_PROFILE";
 const ARGS:&str="DESCRIPTOR_ARGUMENTS";
@@ -24,7 +25,7 @@ const UNKNOWN:&str="DESCRIPTOR_PREPARATION_UNKNOWN";
 const LIMIT:u64=128*1024;
 
 #[derive(Clone,Copy,PartialEq,Deserialize)]
-pub(crate) enum Kind { CatalogDefaultReset, DocumentAuxiliaryObjectForm, SectionNavigation }
+pub(crate) enum Kind { CatalogDefaultReset, DocumentAuxiliaryObjectForm, SectionNavigation, DocumentTabularSection }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
@@ -49,6 +50,8 @@ struct Input {
     ids:Hashes,
     #[serde(default,deserialize_with="required_value")]
     form:Option<String>,
+    #[serde(default,deserialize_with="required_value")]
+    tabular:Option<xml::tabular::Section>,
     source_root:PathBuf,
     saved_root:PathBuf,
     selected:Hashes,
@@ -109,11 +112,21 @@ impl Input {
     fn validate(&self)->Check<()> {
         let kinds:&[&str]=match self.kind {
             Kind::CatalogDefaultReset=>&["Catalog"],
-            Kind::DocumentAuxiliaryObjectForm=>&["Document"],
+            Kind::DocumentAuxiliaryObjectForm|Kind::DocumentTabularSection=>&["Document"],
             Kind::SectionNavigation=>&["Catalog","Document","Document","Document","Report","Subsystem"],
         };
+        need(self.tabular.is_some()==(self.kind==Kind::DocumentTabularSection),PROFILE)?;
+        let generating=self.tabular.is_some();
+        if let Some(t)=&self.tabular {
+            need(self.saved.len()==2 && self.ids.len()==2 && t.catalog.starts_with("Catalog.")
+                && self.saved.contains_key(&xml::path(&t.catalog)?) && self.ids.contains_key(&t.catalog)
+                && valid_name(&t.section_name) && valid_name(&t.field_name)
+                && !matches!(t.field_name.to_lowercase().as_str(),"ссылка"|"ref"|"номерстроки"|"linenumber")
+                && !matches!(t.section_name.to_lowercase().as_str(),"ссылка"|"ref"|"дата"|"date"|
+                    "номер"|"number"|"проведен"|"posted"|"пометкаудаления"|"deletionmark"),PROFILE)?;
+        }
         need(matches!(self.version.as_str(),"2.11"|"2.20") && self.targets.len()==kinds.len()
-            && self.selected.len()==kinds.len() && self.saved.len()<=256 && self.ids.len()<=128,PROFILE)?;
+            && self.selected.len()==if generating {0}else{kinds.len()} && self.saved.len()<=256 && self.ids.len()<=128,PROFILE)?;
         let mut names=BTreeSet::new();
         let mut ids=BTreeSet::new();
         for (key,id) in &self.ids {
@@ -124,7 +137,7 @@ impl Input {
         for (target,kind) in self.targets.iter().zip(kinds) {
             let path=xml::path(target)?;
             need(target.split('.').next()==Some(*kind) && distinct.insert(target)
-                && self.ids.contains_key(target) && self.selected.contains_key(&path)
+                && self.ids.contains_key(target) && (generating || self.selected.contains_key(&path))
                 && self.saved.contains_key(&path),PROFILE)?;
         }
         match (&self.form,self.kind) {
@@ -149,7 +162,20 @@ impl Input {
         need(!a.starts_with(&b) && !b.starts_with(&a),PROFILE)
     }
 
+    fn package(&self,key:&str,saved:&Files,source:&Files)->Check<xml::Package>{
+        let req=xml::Request{kind:self.kind,targets:&self.targets,ids:&self.ids,form:self.form.as_deref(),
+            version:&self.version};
+        match &self.tabular {
+            Some(t)=>t.build(key,&req,saved,source),
+            None=>req.build(saved,source),
+        }
+    }
+
     fn query(&self,key:&str)->Check<Value>{
+        if let Some(t)=&self.tabular {
+            return Ok(json!({"requestKey":key,"objectUuid":self.ids[&self.targets[0]],"catalogUuid":self.ids[&t.catalog],
+                "sectionName":t.section_name,"fieldName":t.field_name}));
+        }
         let mut pins=Hashes::new();
         for target in &self.targets {
             pins.insert(target.clone(),self.saved.get(&xml::path(target)?).ok_or(PROFILE)?.clone());
@@ -184,7 +210,7 @@ impl Reader {
     }
 
     pub fn primary(&self)->&'static str {
-        if let Some(a)=&self.application{return if a.review {STATUS} else if a.capture {capture::LOCK} else {apply::APPLY};}
+        if let Some(a)=&self.application{return if a.review {STATUS} else if a.capture {capture::LOCK} else {a.apply_name()};}
         self.preparation()
     }
 
@@ -193,6 +219,7 @@ impl Reader {
             Kind::CatalogDefaultReset=>TOOLS[0],
             Kind::DocumentAuxiliaryObjectForm=>TOOLS[1],
             Kind::SectionNavigation=>TOOLS[2],
+            Kind::DocumentTabularSection=>TOOLS[3],
         }
     }
 
@@ -260,8 +287,7 @@ impl Reader {
         need(claimed || !self.out.review,"DESCRIPTOR_NOT_PREPARED")?;
         let saved=load_exact(&p.saved_root,&p.saved,&mut held)?;
         let source=load_exact(&p.source_root,&p.selected,&mut held)?;
-        let package=xml::Request{kind:p.kind,targets:&p.targets,ids:&p.ids,form:p.form.as_deref(),
-            version:&p.version}.build(&saved,&source)?;
+        let package=p.package(&self.out.change,&saved,&source)?;
         let payload=package.files.iter().map(|(path,b)|json!({"path":path,"size":b.len(),"sha256":sha256(b)}))
             .collect::<Vec<_>>();
         let paths=p.targets.iter().map(|t|xml::path(t)).collect::<Check<Vec<_>>>()?;
@@ -269,6 +295,10 @@ impl Reader {
             "tool":self.preparation(),"xmlVersion":p.version,"profileSha256":self.pin,"selectors":package.selectors,
             "objects":p.ids,"captureObjects":p.targets,"sourceFiles":paths,"selected":p.selected,"saved":p.saved,
             "payload":payload,"configurationWrites":0,"captureAuthorized":false,"writeAuthorized":false});
+        if let Some(t)=&p.tabular {
+            manifest["added"]=t.details(&self.out.change,&p.ids[&p.targets[0]]);
+            manifest["referencePaths"]=json!([xml::path(&t.catalog)?]);
+        }
         let digest=sha256(&serde_json::to_vec(&manifest).map_err(|_|PROFILE)?);
         if !claimed {
             self.out.reserve_form(digest.as_bytes()).map_err(|_|UNKNOWN)?;
@@ -286,6 +316,11 @@ impl Reader {
             "captureObjects":p.targets,"fullExports":0,"baselineVerified":self.native.is_some(),
             "databaseApplied":false,"configurationWrites":0,"captureAuthorized":false,
             "writeAuthorized":false,"automaticRetry":false});
+        if p.tabular.is_some() {
+            reply["planId"]=json!(self.out.change);
+            reply["added"]=manifest["added"].clone();
+            reply["referencePaths"]=manifest["referencePaths"].clone();
+        }
         self.out.finish_files(&mut reply,&entries,claimed,&manifest).map_err(|_|UNKNOWN)?;
         reply["fingerprint"]=reply["bundleSha256"].clone();
         Ok(reply)

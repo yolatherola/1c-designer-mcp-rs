@@ -600,7 +600,7 @@ impl ServerHandler for Server {
                 .chain(template::forms::TOOLS)
                 .chain(template::nested::TOOLS)
                 .chain(template::descriptor::TOOLS)
-                .chain([template::descriptor::FINISH])
+                .chain([template::descriptor::FINISH,template::descriptor::APPLY_SECTION])
                 .chain(template::resources::TOOLS)
                 .chain(placement::TOOLS)
                 .chain(repository::head::TOOLS)

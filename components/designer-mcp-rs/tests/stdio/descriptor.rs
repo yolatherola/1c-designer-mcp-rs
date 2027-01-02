@@ -14,8 +14,8 @@ struct Application {
 
 impl Application {
     fn new(index:usize,split:bool)->Self {
-        let mut f=Case::new(index,"2.11");
-        let stage=["catalog","document","materials"][index];
+        let mut f=if index==3 {tabular("2.11",false)} else {Case::new(index,"2.11")};
+        let stage=["catalog","document","materials","tabular"][index];
         let root=f.dir.join("descriptor-application").join(KEY);
         let base=root.join("mcp");
         fs::create_dir_all(&base).unwrap();
@@ -41,7 +41,7 @@ impl Application {
             let id=id.as_str().unwrap();
             captures[name]=json!("b".repeat(64));
             baseline[id]=json!("c".repeat(64));
-            if name.contains(".Form.") || f.profile["input"]["targets"][0]==*name {
+            if name.contains(".Form.") || index!=3 && f.profile["input"]["targets"][0]==*name {
                 baseline[format!("{id}.0")]=json!("d".repeat(64));
             }
         }
@@ -487,4 +487,131 @@ fn mixed_capture_and_application_grants_are_rejected() {
     assert!(!a.command(false).output().unwrap().status.success());
     a.grant["captureReceipt"]=json!("f".repeat(64));
     assert!(!a.capture(true).output().unwrap().status.success());
+}
+
+const TABULAR:&str="prepare_document_tabular_section";
+const DEPLOY_SECTION:&str="apply_document_tabular_section";
+const DOC:&str="Documents/Заказ.xml";
+const CAT:&str="Catalogs/Товары.xml";
+
+fn tabular(version:&str,existing:bool)->Case {
+    let dir=env::temp_dir().join(format!("section-{:032x}",windows::core::GUID::new().unwrap().to_u128()));
+    fs::create_dir(&dir).unwrap();
+    let saved=dir.join("saved");
+    for d in ["selected","out","saved","saved/Documents","saved/Catalogs"] {
+        fs::create_dir(dir.join(d)).unwrap();
+    }
+    let doc="aba00000-1111-2222-3333-444444444444";
+    let cat="cba00000-1111-2222-3333-444444444444";
+    let children=if existing {
+        "<ChildObjects><TabularSection><Properties><Name>Old</Name></Properties><ChildObjects/></TabularSection></ChildObjects>"
+    } else {"<ChildObjects/>"};
+    let head=format!(r#"{}<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="{version}">"#,"\u{feff}");
+    let sheet=format!("{head}\r\n<Document uuid=\"{doc}\"><Properties><Name>Заказ</Name></Properties>{children}</Document></MetaDataObject>");
+    let reference=format!("{head}<Catalog uuid=\"{cat}\"><Properties><Name>Товары</Name></Properties><ChildObjects/></Catalog></MetaDataObject>");
+    fs::write(saved.join(DOC),&sheet).unwrap();
+    fs::write(saved.join(CAT),&reference).unwrap();
+    let profile=json!({"schemaVersion":1,"output":{"directory":dir.join("out"),"changeId":KEY},
+        "input":{"kind":"DocumentTabularSection","version":version,"targets":["Document.Заказ"],
+            "ids":{"Document.Заказ":doc,"Catalog.Товары":cat},"selected":{},
+            "saved":{(DOC):hash(sheet.as_bytes()),(CAT):hash(reference.as_bytes())},
+            "sourceRoot":dir.join("selected"),"savedRoot":saved,
+            "tabular":{"catalog":"Catalog.Товары","sectionName":"Строки","fieldName":"Товар"}}});
+    let args=json!({"requestKey":KEY,"objectUuid":doc,"catalogUuid":cat,"sectionName":"Строки","fieldName":"Товар"});
+    Case{dir,profile,args,tool:TABULAR}
+}
+
+#[test]
+fn section_preserves_existing_nodes_and_has_one_write_target(){
+    for version in ["2.11","2.20"] {
+        for existing in [false,true] {
+            let f=tabular(version,existing);
+            let mut c=f.start(false);
+            let result=c.call(TABULAR,f.args.clone(),false);
+            c.finish();
+            assert_eq!(result["captureObjects"],json!(["Document.Заказ"]));
+            assert_eq!(result["sourceFiles"],json!([DOC]));
+            assert_eq!(result["referencePaths"],json!([CAT]));
+            assert_eq!(result["inputFiles"],1);
+            assert_eq!(result["planId"],KEY);
+            let root=f.out().join("source");
+            assert!(!root.join(CAT).exists());
+            let xml=fs::read_to_string(root.join(DOC)).unwrap();
+            assert!(xml.starts_with('\u{feff}') && !xml.replace("\r\n","").contains('\n'));
+            assert_eq!(xml.matches("<TabularSection").count(),if existing {2}else{1});
+            assert_eq!(xml.contains("<Name>Old</Name>"),existing);
+            assert_eq!(xml.matches("<Attribute ").count(),1);
+            assert!(xml.contains("<v8:Type>cfg:CatalogRef.Товары</v8:Type>"));
+            assert_eq!(xml.contains("<Indexing>DontIndex</Indexing>"),version=="2.11");
+            let added=&result["added"];
+            let mut ids=added["generatedTypeIds"].as_array().unwrap().clone();
+            ids.extend([added["sectionUuid"].clone(),added["fieldUuid"].clone()]);
+            assert_eq!(ids.len(),6);
+            for id in ids {assert_eq!(xml.matches(id.as_str().unwrap()).count(),1);}
+            let mut review=f.start(true);
+            let row=review.call(STATUS,json!({"requestKey":KEY}),false);
+            assert_eq!(row["added"],result["added"]);
+            assert_eq!(row["fingerprint"],result["fingerprint"]);
+            review.finish();
+        }
+    }
+}
+
+#[test]
+fn section_rejects_stale_references_and_name_conflicts(){
+    for i in 0..6 {
+        let mut f=tabular("2.11",true);
+        match i {
+            0=>fs::write(f.dir.join("saved").join(CAT),"changed").unwrap(),
+            1=>f.change("saved",DOC,"Old","сТрОкИ"),
+            2=>f.change("saved",CAT,"Товары","Другой"),
+            3=>f.change("saved",DOC,"8.1/data/enterprise/current-config","8.1/data/other"),
+            4=>fs::write(f.dir.join("selected/extra.xml"),"extra").unwrap(),
+            _=>f.change("saved",DOC,"aba00000","aaa00000"),
+        }
+        f.refuse();
+    }
+    for (name,value) in [("fieldName","СсЫлка"),("fieldName","REF"),("fieldName","НомерСтроки"),
+        ("fieldName","lineNumber"),("sectionName","Дата"),("sectionName","Number")] {
+        let mut f=tabular("2.11",true);
+        f.profile["input"]["tabular"][name]=json!(value);
+        assert!(!f.command(false).output().unwrap().status.success());
+        assert!(!f.out().exists());
+    }
+    for i in 0..5 {
+        let mut f=tabular("2.11",false);
+        match i {
+            0=>f.profile["input"]["tabular"]["sectionName"]=json!("bad.name"),
+            1=>f.profile["input"]["tabular"]["fieldName"]=json!("1Wrong"),
+            2=>f.profile["input"]["targets"]=json!(["Document.Заказ","Catalog.Товары"]),
+            3=>f.profile["input"]["tabular"]["catalog"]=json!("Catalog.Other"),
+            _=>f.profile["input"]["selected"]=f.profile["input"]["saved"].clone(),
+        }
+        assert!(!f.command(false).output().unwrap().status.success());
+    }
+}
+
+#[test]
+fn section_cannot_load_the_catalog_or_bypass_approval(){
+    for split in [true,false] {
+        let a=Application::new(3,split);
+        let mut c=a.start(false);
+        let names=c.rpc("tools/list",json!({}));
+        let list=names["result"]["tools"].as_array().unwrap();
+        assert!(!list.iter().any(|t|t["name"]==APPLY));
+        let tool=list.iter().find(|t|t["name"]==DEPLOY_SECTION).unwrap();
+        assert_eq!(tool["annotations"]["destructiveHint"],true);
+        let mut req=a.args.clone();
+        let id=req.as_object_mut().unwrap().remove("candidateId").unwrap();
+        req["planId"]=id;
+        for (field,val) in [("writePaths",json!([DOC,CAT])),("confirmedUpdatePermission",json!(split)),
+            ("planId",json!(REQUEST)),("confirmedDeployPermission",json!(false)),("force",json!(true))] {
+            let mut bad=req.clone();
+            bad[field]=val;
+            assert_eq!(c.call(DEPLOY_SECTION,bad,true)["code"],"DESCRIPTOR_PERMISSION");
+        }
+        assert_eq!(c.call(DEPLOY_SECTION,req,true)["code"],"DESCRIPTOR_OWNER");
+        c.finish();
+        assert!(!a.root.join("descriptor-load.intent").exists());
+    }
 }

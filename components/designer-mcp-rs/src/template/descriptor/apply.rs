@@ -73,7 +73,7 @@ impl Reader {
             && hex(&g.owner_birth,16) && valid_name(&g.configuration)
             && g.actors[0]!=g.actors[1]
             && g.files.iter().all(|id|!id.contains(&0)) && g.files.iter().collect::<BTreeSet<_>>().len()==3
-            && matches!(g.stage.as_str(),"catalog"|"document"|"materials")
+            && matches!(g.stage.as_str(),"catalog"|"document"|"materials"|"tabular")
             && [&g.owner_sha256,&g.profile_sha256,&g.bundle_sha256].into_iter()
                 .chain(g.actors.iter()).chain(g.captures.values()).chain(g.baseline.values())
                 .all(|s|hex(s,64)),INVALID)?;
@@ -86,6 +86,7 @@ impl Reader {
             Kind::CatalogDefaultReset=>"catalog",
             Kind::DocumentAuxiliaryObjectForm=>"document",
             Kind::SectionNavigation=>"materials",
+            Kind::DocumentTabularSection=>"tabular",
         };
         need(reader.native.is_none() && stage==g.stage && p.version=="2.11"
             && p.saved_root==base.join(stage) && p.source_root==base.join(format!("{stage}-selected"))
@@ -101,6 +102,10 @@ impl Reader {
             need(g.captures.contains_key(name) && !name.to_lowercase().eq(&g.neighbor.to_lowercase())
                 && id!=&g.root_uuid && id!=&g.neighbor_uuid,INVALID)?;
             expected.insert(id.clone());
+            if p.tabular.as_ref().is_some_and(|t|t.catalog==*name) {
+                selectors.push(name.clone());
+                continue;
+            }
             if !p.targets.contains(name) {
                 let (parent,leaf)=name.split_once(".Form.").ok_or(INVALID)?;
                 need(p.targets.contains(&parent.to_owned()) && valid_name(leaf),INVALID)?;
@@ -123,6 +128,10 @@ impl Reader {
 }
 
 impl Authority {
+    pub(super) fn apply_name(&self)->&'static str {
+        if self.g.stage=="tabular" {APPLY_SECTION}else{APPLY}
+    }
+
     pub(super) fn status(&self)->Value {
         if self.capture {return json!({"artificialFileDB":true,"captureOnly":true,"reviewOnly":self.review,
             "automaticRetry":false,"configurationWrites":0,"repositoryCommit":false,"operationStatus":OP});}
@@ -142,7 +151,12 @@ impl Authority {
                 json!({"candidateId":id,"fingerprint":hash,"requestKey":id,
                     "objects":{"type":"array","uniqueItems":true,"items":{"type":"string"},"minItems":1,"maxItems":6},
                     "confirmedCapturePermission":{"type":"boolean","const":true}}),false),
-            APPLY if !self.capture && !self.review=>(APPLY,"Load a sealed property change once in a closed training pair. Requires a verified capture.",
+            APPLY_SECTION if !self.capture && !self.review && name==self.apply_name()=>(APPLY_SECTION,
+                "Add one reviewed document section and a single catalog reference field on an owned training pair.",
+                json!({"requestKey":id,"planId":id,"fingerprint":hash,"confirmedOrdinaryMaintenanceWindow":{"const":true,"type":"boolean"},
+                    "confirmedDeployPermission":{"const":true,"type":"boolean"},
+                    "confirmedUpdatePermission":{"const":!self.g.load_only,"type":"boolean"}}),false),
+            APPLY if !self.capture && !self.review && name==self.apply_name()=>(APPLY,"Load a sealed property change once in a closed training pair. Requires a verified capture.",
                 json!({"requestKey":id,"candidateId":id,"fingerprint":hash,"confirmedOrdinaryMaintenanceWindow":{"const":true,"type":"boolean"},
                     "confirmedDeployPermission":{"const":true,"type":"boolean"},
                     "confirmedUpdatePermission":{"const":!self.g.load_only,"type":"boolean"}}),false),
@@ -182,7 +196,10 @@ impl Authority {
             capture::REQUIRE if self.capture && !self.review=>json!({"candidateId":reader.out.change,"fingerprint":g.bundle_sha256}),
             capture::LOCK if self.capture && !self.review=>json!({"requestKey":key,"candidateId":reader.out.change,
                 "fingerprint":g.bundle_sha256,"objects":reader.input.targets,"confirmedCapturePermission":true}),
-            APPLY if !self.capture && !self.review=>json!({"requestKey":key,"candidateId":reader.out.change,
+            APPLY_SECTION if !self.capture && !self.review && name==self.apply_name()=>json!({"requestKey":key,"planId":reader.out.change,
+                "fingerprint":g.bundle_sha256,"confirmedOrdinaryMaintenanceWindow":true,
+                "confirmedDeployPermission":true,"confirmedUpdatePermission":!g.load_only}),
+            APPLY if !self.capture && !self.review && name==self.apply_name()=>json!({"requestKey":key,"candidateId":reader.out.change,
                 "fingerprint":g.bundle_sha256,"confirmedOrdinaryMaintenanceWindow":true,
                 "confirmedDeployPermission":true,"confirmedUpdatePermission":!g.load_only}),
             FINISH if !self.review && g.load_only && a["loadedReceipt"].as_str().is_some_and(|v|hex(v,64))=>
@@ -237,7 +254,14 @@ impl Authority {
             &self.g.bundle_sha256,LIMIT)?).map_err(|_|UNSURE)?;
         let p=&reader.input;
         need(bundle["profileSha256"]==reader.pin && bundle["saved"]==json!(p.saved)
-            && bundle["selectors"]==json!(self.selectors) && row["childrenUnchanged"]==true,UNSURE)?;
+            && bundle["selectors"]==json!(self.selectors) && row["childrenUnchanged"]==p.tabular.is_none(),UNSURE)?;
+        if let Some(t)=&p.tabular {
+            let doc=&p.targets[0];
+            let added=t.details(&reader.out.change,&p.ids[doc]);
+            need(bundle["added"]==added && row["added"]==added && row["existingChildrenUnchanged"]==true
+                && row["observation"]["resources"].get(&p.ids[doc]).is_some()
+                && bundle["referencePaths"]==json!([xml::path(&t.catalog)?]),UNSURE)?;
+        }
         let mut expected_files=p.saved.clone();
         let mut seen=BTreeSet::new();
         for item in bundle["payload"].as_array().ok_or(UNSURE)? {
@@ -245,6 +269,9 @@ impl Authority {
             let digest=item["sha256"].as_str().ok_or(UNSURE)?;
             need(hex(digest,64) && seen.insert(path) && p.saved.contains_key(path),UNSURE)?;
             expected_files.insert(path.to_owned(),digest.to_owned());
+        }
+        if p.tabular.is_some() {
+            need(seen.len()==1 && seen.contains(xml::path(&p.targets[0])?.as_str()),UNSURE)?;
         }
         need(row["verifiedFiles"]==json!(expected_files) && p.targets.iter().all(|t|
             xml::path(t).is_ok_and(|rel|expected_files.get(&rel)!=p.saved.get(&rel))),UNSURE)?;
