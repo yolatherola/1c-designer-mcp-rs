@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="390" viewBox="0 0 960 390" role="img" aria-labelledby="title desc">
+  <title id="title">Сравнение форм</title>
+  <desc id="desc">Учебная схема. Поля «Период» и «Склад» поменялись местами.</desc>
+  <rect width="960" height="390" rx="24" fill="#122338"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+  <rect x="32" y="24" width="6" height="31" rx="3" fill="#ffda59"/>
+  <text x="54" y="50" font-size="29" font-weight="bold" fill="#ffffff">Что изменилось в форме?</text>
+  <text x="928" y="48" text-anchor="end" font-family="Consolas, monospace" font-size="21" fill="#c7d4e5">Form.bin → Form.xml</text>
+  <rect x="32" y="78" width="354" height="227" rx="18" fill="#ffffff"/>
+  <text x="52" y="120" font-size="25" font-weight="bold" fill="#122338">Обычная форма</text>
+  <rect x="52" y="141" width="314" height="58" rx="10" fill="#def6ed"/>
+  <g transform="translate(71 156)" fill="none" stroke="#187766" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2" y="5" width="24" height="21" rx="3"/><path d="M2 12h24M8 2v6m12-6v6M9 18h3m5 0h2"/>
+  </g>
+  <text x="115" y="179" font-size="26" font-weight="bold" fill="#187766">Период</text>
+  <rect x="52" y="216" width="314" height="58" rx="10" fill="#ebedff"/>
+  <g transform="translate(71 231)" fill="none" stroke="#4653b7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 25V9l12-6 12 6v16H2ZM8 25V13h12v12M8 18h12"/>
+  </g>
+  <text x="115" y="254" font-size="26" font-weight="bold" fill="#4653b7">Склад</text>
+  <rect x="574" y="78" width="354" height="227" rx="18" fill="#ffffff"/>
+  <text x="594" y="120" font-size="25" font-weight="bold" fill="#122338">Управляемая форма</text>
+  <rect x="594" y="141" width="314" height="58" rx="10" fill="#ebedff"/>
+  <g transform="translate(613 156)" fill="none" stroke="#4653b7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 25V9l12-6 12 6v16H2ZM8 25V13h12v12M8 18h12"/>
+  </g>
+  <text x="657" y="179" font-size="26" font-weight="bold" fill="#4653b7">Склад</text>
+  <rect x="594" y="216" width="314" height="58" rx="10" fill="#def6ed"/>
+  <g transform="translate(613 231)" fill="none" stroke="#187766" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2" y="5" width="24" height="21" rx="3"/><path d="M2 12h24M8 2v6m12-6v6M9 18h3m5 0h2"/>
+  </g>
+  <text x="657" y="254" font-size="26" font-weight="bold" fill="#187766">Период</text>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M386 245C462 245 498 170 568 170m-13-10 13 10-13 10" stroke="#aab4ff" stroke-width="5"/>
+    <path d="M386 170C462 170 498 245 568 245" stroke="#122338" stroke-width="18"/>
+    <path d="M386 170C462 170 498 245 568 245m-13-10 13 10-13 10" stroke="#60d9b6" stroke-width="5"/>
+  </g>
+  <circle cx="386" cy="170" r="6" fill="#60d9b6"/><circle cx="386" cy="245" r="6" fill="#aab4ff"/>
+  <text x="32" y="355" font-size="26" font-weight="bold" fill="#ffda59">Поля поменялись местами.</text>
+  <text x="928" y="354" text-anchor="end" font-size="20" fill="#c7d4e5">Учебная схема</text>
+  </g>
+</svg>
