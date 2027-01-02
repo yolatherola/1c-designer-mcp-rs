@@ -841,6 +841,34 @@ pub(crate) fn launch_in(
     launch_checked(platform, root, args, private)
 }
 
+pub(crate) const SCHEDULE_CLIENT: &str =
+    "31552db16a409f7f201d8b7b3be9f3dc5a81df36eaa2d517343d180192892409";
+
+/// Only the grant-bound fixture can start this client. Its executable is held
+/// read-only by the caller through process exit. Never accept arbitrary switches.
+pub(crate) fn scheduled_client(
+    image: &Path,
+    root: &Path,
+) -> Check<(OwnedHandle, u32, String)> {
+    let work = root.join("schedule-operation");
+    need(
+        image.file_name().is_some_and(|s| s == "1cv8c.exe")
+            && root.parent().and_then(Path::file_name).is_some_and(|s| s == "schedule-application"),
+        "SCHEDULE_CLIENT",
+    )?;
+    pinned(image, SCHEDULE_CLIENT, 64 * M)?;
+    let path = |p: PathBuf| p.to_str().map(str::to_owned).ok_or("SCHEDULE_PATH");
+    let args = [
+        "ENTERPRISE".into(), "/F".into(), path(root.join("database"))?,
+        "/AllowExecuteScheduledJobs".into(), "-On".into(),
+        "/C".into(), path(work.join("client-owned"))?,
+        "/UseHwLicenses+".into(), "/DisableStartupDialogs".into(),
+        "/DisableStartupMessages".into(), "/DisableUnrecoverableErrorMessage".into(),
+        "/Out".into(), path(work.join("client.private.log"))?,
+    ];
+    launch_checked(image, &work, &args, Some(&work))
+}
+
 fn launch_checked(
     platform: &Path,
     root: &Path,

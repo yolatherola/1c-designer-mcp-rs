@@ -1,4 +1,4 @@
-//! Explicit application and durable status for closed, unbound role and subscription fixtures.
+//! Explicit application and durable status for closed, unbound role, subscription and scheduled job fixtures.
 mod xml;
 use super::*;
 use crate::{
@@ -22,6 +22,10 @@ use windows_sys::Win32::{
 };
 pub(crate) const APPLY: &str = "apply_and_test_role";
 pub(crate) const EVENT: &str = "apply_and_test_event_subscription";
+pub(crate) const SCHEDULE: &str = "apply_and_test_scheduled_job";
+const JOB: &str = "ScheduledJobs/FixtureSchedule.xml";
+const INTERVAL: &str = "ScheduledJobs/FixtureSchedule/Ext/Schedule.xml";
+const CHECKS: &[&str] = &["pre-client", "post-client"];
 const SUB: &str = "EventSubscriptions/FixtureSubscription.xml";
 const EVENT_SLOTS: &[&str] = &["control", "check-control", "trigger", "check-trigger"];
 const ROLE_SLOTS: &[&str] = &["allowed", "denied"];
@@ -60,6 +64,9 @@ impl Runtime {
                     == Some(crate::profile::PLATFORM)
                 && self.hashes.get("comcntr.dll").map(String::as_str)
                     == Some("24b3c144abd072bea555adeffeece6f12eb2157fa914cacc80fc7f82b6dcb7df")
+                && (!g.resources.scheduled()
+                    || self.hashes.get("1cv8c.exe").map(String::as_str)
+                        == Some(crate::session::SCHEDULE_CLIENT))
                 && self.hashes.contains_key("techsys.dll")
                 && self.hashes.len() <= 16,
             INVALID,
@@ -102,6 +109,7 @@ struct Grant {
     package_sha256: String,
     allow_load: bool,
     allow_update: bool,
+    allow_scheduled_client: Option<bool>,
     allow_read_users: Option<bool>,
     allow_control_write: Option<bool>,
     allow_trigger_write: Option<bool>,
@@ -140,7 +148,14 @@ impl Reader {
             args.len() == 6 && args[2] == "--sha256" && args[4] == "--worker-sha256",
             INVALID,
         )?;
+        let mode = args[0].to_str().ok_or(INVALID)?;
+        let schedule = matches!(
+            mode,
+            "--schedule-application" | "--review-schedule-application"
+        );
         let (event, review) = match args[0].to_str() {
+            Some("--schedule-application") => (false, false),
+            Some("--review-schedule-application") => (false, true),
             Some("--review-event-application") => (true, true),
             Some("--event-application") => (true, false),
             Some("--review-role-application") => (false, true),
@@ -156,12 +171,19 @@ impl Reader {
         let g: Grant = serde_json::from_slice(&pinned(&path, &pin, LIMIT)?).map_err(|_| INVALID)?;
         need(
             g.resources.event() == event
+                && g.resources.scheduled() == schedule
+                && g.allow_scheduled_client == schedule.then_some(true)
                 && matches!(
-                    (event, g.schema_version, g.initial_counter),
-                    (false, 1, None) | (true, 2, None) | (true, 3, Some(0))
+                    (schedule, event, g.schema_version, g.initial_counter),
+                    (false, false, 1, None)
+                        | (false, true, 2, None)
+                        | (false, true, 3, Some(0))
+                        | (true, false, 4, Some(0))
                 )
                 && g.root.parent().and_then(Path::file_name).is_some_and(|s| {
-                    s == if event {
+                    s == if schedule {
+                        "schedule-application"
+                    } else if event {
                         "event-application"
                     } else {
                         "role-application"
@@ -193,7 +215,20 @@ impl Reader {
                 && g.allow_update,
             INVALID,
         )?;
-        let permitted = if event {
+        let permitted = if schedule {
+            g.allow_read_users.is_none()
+                && g.allow_control_write.is_none()
+                && g.allow_trigger_write.is_none()
+                && [&g.baseline, &g.saved, &g.candidate].iter().all(|m| {
+                    m.len() == 2
+                        && [JOB, INTERVAL]
+                            .iter()
+                            .all(|name| m.get(*name).is_some_and(|p| hex(p, 64)))
+                })
+                && g.baseline[JOB] != g.saved[JOB]
+                && g.baseline[JOB] != g.candidate[JOB]
+                && g.baseline[INTERVAL] == g.saved[INTERVAL]
+        } else if event {
             g.allow_control_write == Some(true)
                 && g.allow_trigger_write == Some(true)
                 && g.allow_read_users.is_none()
@@ -221,25 +256,43 @@ impl Reader {
             busy: Mutex::new(()),
         })
     }
-    pub(crate) fn event(&self) -> bool {
+    pub(crate) fn domain(&self) -> &'static str {
+        if self.schedule() {
+            "scheduledJob"
+        } else if self.event() {
+            "subscription"
+        } else {
+            "role"
+        }
+    }
+    fn schedule(&self) -> bool {
+        self.g.resources.scheduled()
+    }
+    fn event(&self) -> bool {
         self.g.resources.event()
     }
     fn slots(&self) -> &'static [&'static str] {
-        if self.event() {
+        if self.schedule() {
+            CHECKS
+        } else if self.event() {
             EVENT_SLOTS
         } else {
             ROLE_SLOTS
         }
     }
     fn claim(&self) -> PathBuf {
-        self.g.root.join(if self.event() {
+        self.g.root.join(if self.schedule() {
+            "schedule.claim"
+        } else if self.event() {
             "event.claim"
         } else {
             "role.claim"
         })
     }
     fn dir(&self) -> PathBuf {
-        self.g.root.join(if self.event() {
+        self.g.root.join(if self.schedule() {
+            "schedule-operation"
+        } else if self.event() {
             "event-operation"
         } else {
             "role-operation"
@@ -248,6 +301,8 @@ impl Reader {
     pub(crate) fn primary(&self) -> &'static str {
         if self.review {
             OP
+        } else if self.schedule() {
+            SCHEDULE
         } else if self.event() {
             EVENT
         } else {
@@ -260,7 +315,7 @@ impl Reader {
     fn args(&self, key: &str) -> Option<Value> {
         match key {
             OP => Some(json!({"operationId":self.g.operation_id})),
-            APPLY | EVENT if self.primary() == key && !self.review => Some(
+            APPLY | EVENT | SCHEDULE if self.primary() == key && !self.review => Some(
                 json!({"objectUuid":self.g.object_uuid,"expectedPackageSha256":self.g.package_sha256,"nocache":true}),
             ),
             _ => None,
@@ -281,6 +336,11 @@ impl Reader {
         let schema = json!({"type":"object","properties":props,"required":props.keys().collect::<Vec<_>>(),"additionalProperties":false});
         let (name, help) = if key == OP {
             (OP, "Verify the sealed fixture receipt without starting 1C.")
+        } else if key == SCHEDULE {
+            (
+                SCHEDULE,
+                "Enable one training job, run the scheduler once and verify two independent counter reads.",
+            )
         } else if key == EVENT {
             (
                 EVENT,
@@ -304,7 +364,7 @@ impl Reader {
     }
     fn intent(&self) -> Value {
         json!({"operationId":self.g.operation_id,"authority":self.pin,"databaseId":self.g.database_id,
-        "package":self.g.package_sha256,"worker":self.g.worker_sha256,"automaticRetry":false,"request":self.args(if self.event(){EVENT}else{APPLY}).unwrap_or_else(||
+        "package":self.g.package_sha256,"worker":self.g.worker_sha256,"automaticRetry":false,"request":self.args(if self.schedule(){SCHEDULE}else if self.event(){EVENT}else{APPLY}).unwrap_or_else(||
             json!({"objectUuid":self.g.object_uuid,"expectedPackageSha256":self.g.package_sha256,"nocache":true}))})
     }
     fn inputs(&self, held: &mut Vec<File>) -> Check<()> {
@@ -318,7 +378,10 @@ impl Reader {
             ("saved", &g.saved),
         ] {
             let files = load_exact(&r.join(name), pins, held)?;
-            if self.event() {
+            if self.schedule() {
+                xml::schedule(&files, &g.object_uuid, name != "baseline")
+                    .map_err(|_| "SCHEDULE_XML")?;
+            } else if self.event() {
                 xml::subscription(
                     files.get(SUB).ok_or("EVENT_XML")?,
                     &g.object_uuid,
@@ -329,7 +392,15 @@ impl Reader {
                 xml::check(&files, &g.object_uuid, name != "baseline")?;
             }
         }
-        let selectors = if self.event() {
+        let selectors = if self.schedule() {
+            [
+                ("read.txt", "\u{feff}ScheduledJob.FixtureSchedule\r\n"),
+                (
+                    "load.txt",
+                    "\u{feff}ScheduledJobs/FixtureSchedule.xml\r\nScheduledJobs/FixtureSchedule/Ext/Schedule.xml\r\n",
+                ),
+            ]
+        } else if self.event() {
             [
                 (
                     "read.txt",
@@ -387,7 +458,7 @@ impl Reader {
     }
     pub(crate) fn call(&self, key: &str, args: Value) -> Result<Value, Value> {
         self.execute(key, args).map_err(|code| {
-            let reported=if self.event(){code.replacen("ROLE_","EVENT_",1)}else{code.to_owned()};
+            let reported=if self.schedule(){code.replacen("ROLE_","SCHEDULE_",1)}else if self.event(){code.replacen("ROLE_","EVENT_",1)}else{code.to_owned()};
             json!({"code":reported,"operationId":self.g.operation_id,
             "writeAuthorized":false,"state":if code==UNSURE{"Unknown"}else{"Refused"},"automaticRetry":false})
         })
@@ -403,7 +474,9 @@ struct Job<'a> {
 impl<'a> Job<'a> {
     fn open(r: &'a Reader) -> Check<Self> {
         let g = &r.g;
-        let ticket = std::env::var(if r.event() {
+        let ticket = std::env::var(if r.schedule() {
+            "DESIGNER_SCHEDULE_FIXTURE_TICKET"
+        } else if r.event() {
             "DESIGNER_EVENT_FIXTURE_TICKET"
         } else {
             "DESIGNER_ROLE_FIXTURE_TICKET"
@@ -479,7 +552,7 @@ impl<'a> Job<'a> {
             "/F".into(),
             string(root.join("database"))?,
         ];
-        if !r.event() {
+        if !r.event() && !r.schedule() {
             args.extend(["/N".into(), "FixtureAdmin".into()]);
         }
         let dest = self.dir.join(label);
@@ -557,6 +630,46 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
+    fn run_client(&mut self) -> Check<()> {
+        let r = self.reader;
+        need(
+            r.schedule() && r.g.allow_scheduled_client == Some(true),
+            INVALID,
+        )?;
+        let image = r.g.platform_exe.with_file_name("1cv8c.exe");
+        let label = "client";
+        self.note(
+            "client-intent",
+            json!({"stage":label,"authority":r.pin,"automaticRetry":false}),
+        )?;
+        r.inputs(&mut self.held)?;
+        r.observe("pre-client", &mut self.held)?;
+        self.check(Phase::Applied)?;
+        for (name, _) in OUTPUTS {
+            need(!exists(&self.dir.join(name))?, UNSURE)?;
+        }
+        self.live.verify()?;
+        let (child, pid, birth) = crate::session::scheduled_client(&image, &r.g.root)?;
+        let info = json!({"pid":pid,"birth":birth,"stage":label});
+        self.note("client-process", info.clone())?;
+        let mut code = 0;
+        // A timeout leaves the claim in place. Never terminate or re-launch.
+        let known = unsafe {
+            WaitForSingleObject(child.as_raw_handle(), 240000) == 0
+                && GetExitCodeProcess(child.as_raw_handle(), &mut code) != 0
+        };
+        let closed = unsafe { CloseHandle(child.into_raw_handle()) } != 0;
+        need(known && closed, UNSURE)?;
+        after::gone(&info)?;
+        self.note(
+            "client-exit",
+            json!({"stage":label,"code":code,"closed":closed}),
+        )?;
+        need(code == 0, UNSURE)?;
+        self.check(Phase::Applied)?;
+        r.client_results(&mut self.held)?;
+        Ok(())
+    }
     fn witness(&mut self, label: &str) -> Check<()> {
         let r = self.reader;
         need(r.slots().contains(&label), UNSURE)?;
@@ -674,7 +787,11 @@ impl<'a> Job<'a> {
         self.designer("saved", Phase::Loaded, "read", Phase::Loaded)?;
         self.designer("update", Phase::Loaded, "update", Phase::Applied)?;
         self.designer("final", Phase::Applied, "read", Phase::Applied)?;
-        if r.event() {
+        if r.schedule() {
+            self.witness("pre-client")?;
+            self.run_client()?;
+            self.witness("post-client")?;
+        } else if r.event() {
             self.witness("trigger")?;
             self.witness("check-trigger")?;
         } else {
@@ -688,13 +805,30 @@ impl<'a> Job<'a> {
         Ok(())
     }
 }
+const OUTPUTS: [(&str, &[u8]); 2] = [
+    ("client-owned.schedule-witness.txt", b"\xef\xbb\xbf1\r\n"),
+    (
+        "client-owned.schedule-state.txt",
+        b"\xef\xbb\xbf1;enabled;15\r\n",
+    ),
+];
 impl Reader {
+    fn client_results(&self, held: &mut Vec<File>) -> Check<Value> {
+        for (name, expected) in OUTPUTS {
+            let path = self.dir().join(name);
+            locked(&path, &sha256(expected), 64, held)?;
+        }
+        Ok(json!({"instances":1,"use":true,"repeatPeriodInDay":15}))
+    }
     fn job(&self, label: &str, pid: u32, birth: u64) -> Check<Value> {
         need(self.slots().contains(&label), UNSURE)?;
         let mut job = json!({"root":self.g.root,"pid":pid,"birth":birth,"artificial":true,
             "database":self.g.database_id,"worker":self.g.worker_sha256,"request":sha256(&bytes(&self.intent())?),
             "operation":self.g.operation_id,"authority":self.pin,"runtime":self.g.runtime_sha256});
-        if self.event() {
+        if self.schedule() {
+            job["schedule_step"] = json!(label);
+            job["initial_counter"] = json!(0);
+        } else if self.event() {
             job["event_step"] = json!(label);
             if let Some(base) = self.g.initial_counter {
                 job["initial_counter"] = json!(base);
@@ -722,7 +856,13 @@ impl Reader {
             held,
         )?;
         let mut extra = Vec::new();
-        let row = if self.event() {
+        let row = if self.schedule() {
+            extra.push(("observation", label));
+            for name in ["write-intent.json", "write-returned.json"] {
+                need(!exists(&d.join(name))?, UNSURE)?;
+            }
+            json!({"counter":u8::from(label=="post-client"),"writes":0})
+        } else if self.event() {
             let base = self.g.initial_counter.unwrap_or(1);
             let (code, before, after, write) = match label {
                 "control" => ("EVENT04", base, base, 1),
@@ -796,7 +936,18 @@ impl Reader {
         let mut journal = Hashes::new();
         let mut native = std::collections::BTreeMap::new();
         let mut last = None;
-        let order: &[&str] = if self.event() {
+        let order: &[&str] = if self.schedule() {
+            &[
+                "before",
+                "load",
+                "saved",
+                "update",
+                "final",
+                "pre-client",
+                "client",
+                "post-client",
+            ]
+        } else if self.event() {
             &[
                 "before",
                 "control",
@@ -835,7 +986,7 @@ impl Reader {
                             value == json!({"stage":stage,"code":0,"closed":true}),
                             UNSURE,
                         )?;
-                        if matches!(stage, "load" | "update") {
+                        if matches!(stage, "load" | "update" | "client") {
                             native.insert(
                                 stage,
                                 json!({"exitCode":value["code"],"handleClosed":value["closed"]}),
@@ -896,7 +1047,19 @@ impl Reader {
             )?;
             witnesses.push(observation);
         }
-        let (object, proof) = if self.event() {
+        let (object, proof) = if self.schedule() {
+            let observed = self.client_results(held)?;
+            let client = native.remove("client").ok_or(UNSURE)?;
+            (
+                "ScheduledJob.FixtureSchedule",
+                json!({
+                    "before":witnesses[0]["witness"],"after":witnesses[1]["witness"],"observations":witnesses,
+                    "client":{"native":client,"observedCount":1,"scheduledJobsEnabled":true,
+                    "invokedHandlerDirectly":false,"observedSchedule":observed},
+                    "schedule":{"repeatPeriodInDay":15,"use":true,"predefined":true,"methodName":"CommonModule.FixtureHooks.ScheduledRun"}
+                }),
+            )
+        } else if self.event() {
             (
                 "EventSubscription.FixtureSubscription",
                 json!({"event":"OnWrite","controlWrites":1,"triggerWrites":1,"observations":witnesses}),
@@ -919,9 +1082,15 @@ impl Reader {
                 receipt["proof"]["observations"][0]["witness"].clone();
             receipt["proof"]["afterChange"] =
                 receipt["proof"]["observations"][2]["witness"].clone();
+        }
+        if self.g.schema_version >= 3 {
             receipt["loadNative"] = native.remove("load").ok_or(UNSURE)?;
             receipt["updateNative"] = native.remove("update").ok_or(UNSURE)?;
-            receipt["kind"] = json!("subscription");
+            receipt["kind"] = json!(if self.schedule() {
+                "scheduled-job"
+            } else {
+                "subscription"
+            });
             receipt["platformVersion"] = json!("8.3.18.1208");
             receipt["resourcesReleased"] = json!(true);
             receipt["trace"] = json!({"targetedObjectCount":1,"fullConfigurationPass":false,

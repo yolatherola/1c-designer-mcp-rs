@@ -176,6 +176,134 @@ pub(super) fn subscription(data: &[u8], id: &str, enabled: bool) -> Check<()> {
         BAD,
     )
 }
+
+const SCHEDULE_NS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+const ENT: &str = "http://v8.1c.ru/8.1/data/enterprise";
+const FIELDS: [(&str, &str); 12] = [
+    ("BeginDate", "0001-01-01"),
+    ("EndDate", "0001-01-01"),
+    ("BeginTime", "00:00:00"),
+    ("EndTime", "00:00:00"),
+    ("CompletionTime", "00:00:00"),
+    ("CompletionInterval", "0"),
+    ("RepeatPeriodInDay", "15"),
+    ("RepeatPause", "0"),
+    ("WeekDayInMonth", "0"),
+    ("DayInMonth", "0"),
+    ("WeeksPeriod", "1"),
+    ("DaysRepeatPeriod", "1"),
+];
+fn interval(data: &[u8]) -> Check<()> {
+    let doc = document(data)?;
+    let root = doc.root_element();
+    need(
+        root.has_tag_name((SCHEDULE_NS, "JobSchedule"))
+            && root.attributes().len() == 1
+            && root.attribute("version") == Some("2.11"),
+        BAD,
+    )?;
+    let interval = children(root, SCHEDULE_NS, 1)?[0];
+    need(
+        interval.has_tag_name((SCHEDULE_NS, "Schedule"))
+            && interval.attributes().len() == FIELDS.len()
+            && FIELDS
+                .iter()
+                .all(|(k, v)| interval.attribute(*k) == Some(*v)),
+        BAD,
+    )?;
+    let days = children(interval, ENT, 2)?;
+    need(
+        leaf(days[0], "WeekDays")? == "1 2 3 4 5 6 7"
+            && leaf(days[1], "Months")? == "1 2 3 4 5 6 7 8 9 10 11 12",
+        BAD,
+    )
+}
+fn job(data: &[u8], id: &str, enabled: bool) -> Check<()> {
+    let doc = document(data)?;
+    let root = doc.root_element();
+    need(
+        root.has_tag_name((MD, "MetaDataObject"))
+            && root.attributes().len() == 1
+            && root.attribute("version") == Some("2.11"),
+        BAD,
+    )?;
+    let scheduled = children(root, MD, 1)?[0];
+    need(
+        scheduled.has_tag_name((MD, "ScheduledJob"))
+            && scheduled.attributes().len() == 1
+            && scheduled.attribute("uuid") == Some(id),
+        BAD,
+    )?;
+    let props = children(scheduled, MD, 1)?[0];
+    tag(props, "Properties")?;
+    let fields = children(props, MD, 10)?;
+    let flag = if enabled { "true" } else { "false" };
+    for (n, (name, value)) in fields.iter().zip([
+        ("Name", "FixtureSchedule"),
+        ("Synonym", ""),
+        ("Comment", ""),
+        ("MethodName", "CommonModule.FixtureHooks.ScheduledRun"),
+        ("Description", ""),
+        ("Key", ""),
+        ("Use", flag),
+        ("Predefined", flag),
+        ("RestartCountOnFailure", "0"),
+        ("RestartIntervalOnFailure", "0"),
+    ]) {
+        if value.is_empty() {
+            tag(*n, name)?;
+            need(!n.has_children(), BAD)?;
+        } else {
+            need(leaf(*n, name)? == value, BAD)?;
+        }
+    }
+    Ok(())
+}
+pub(super) fn schedule(files: &Files, id: &str, enabled: bool) -> Check<()> {
+    job(files.get(super::JOB).ok_or(BAD)?, id, enabled)?;
+    interval(files.get(super::INTERVAL).ok_or(BAD)?)
+}
+
+#[test]
+fn reject_resealed_schedule_changes() {
+    let attrs = FIELDS
+        .iter()
+        .map(|(k, v)| format!(" {k}=\"{v}\""))
+        .collect::<String>();
+    let doc = format!(
+        r#"<JobSchedule xmlns="{SCHEDULE_NS}" xmlns:e="{ENT}" version="2.11"><Schedule{attrs}><e:WeekDays>1 2 3 4 5 6 7</e:WeekDays><e:Months>1 2 3 4 5 6 7 8 9 10 11 12</e:Months></Schedule></JobSchedule>"#
+    );
+    interval(doc.as_bytes()).unwrap();
+    for change in [
+        doc.replace("15", "16"),
+        doc.replace("11 12", "11"),
+        doc.replace(ENT, "other"),
+        doc.replace("6 7</", "6</"),
+        doc.replace("<Schedule ", "<Schedule extra=\"1\" "),
+    ] {
+        assert!(interval(change.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn only_enable_one_predefined_job() {
+    let body = format!(
+        r#"<MetaDataObject xmlns="{MD}" version="2.11"><ScheduledJob uuid="id"><Properties><Name>FixtureSchedule</Name><Synonym/><Comment/><MethodName>CommonModule.FixtureHooks.ScheduledRun</MethodName><Description/><Key/><Use>true</Use><Predefined>true</Predefined><RestartCountOnFailure>0</RestartCountOnFailure><RestartIntervalOnFailure>0</RestartIntervalOnFailure></Properties></ScheduledJob></MetaDataObject>"#
+    );
+    job(body.as_bytes(), "id", true).unwrap();
+    job(body.replace("true", "false").as_bytes(), "id", false).unwrap();
+    assert!(job(body.as_bytes(), "other", true).is_err());
+    for bad in [
+        body.replace("ScheduledRun", "CountRuns"),
+        body.replacen("true", "false", 1),
+        body.replace(">0<", ">1<"),
+        body.replace("<Key/>", "<Key>X</Key>"),
+        body.replace("<Use>", "<Use>true</Use><Use>"),
+    ] {
+        assert!(job(bad.as_bytes(), "id", true).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

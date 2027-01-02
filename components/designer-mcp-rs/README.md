@@ -1,5 +1,81 @@
 # Designer MCP — автономный сервер на Rust для Windows x64
 
+## Как проверить регламентное задание
+
+В каталоге компонента команда `cargo test --release --locked schedul` проверяет XML, разрешения, список инструментов и запрет повтора без запуска 1С. Для живой проверки нужны отдельная закрытая учебная FileDB без хранилища, платформа 8.3.18.1208 x86 с тонким клиентом и сборка `role-worker` для x86. Проверки на 8.3.27.1859 x64 пока нет.
+
+```text
+designer-mcp --schedule-application <grant.json> --sha256 <grant_digest> --worker-sha256 <approved_worker_digest>
+designer-mcp --review-schedule-application <grant.json> --sha256 <grant_digest> --worker-sha256 <approved_worker_digest>
+```
+
+Владелец передаёт `DESIGNER_SCHEDULE_FIXTURE_TICKET` только процессу записи. Для профиля `schedule-application/<32 hex>/grant.json` нужны версия 4, `initialCounter=0`, отдельные разрешения `allowScheduledClient`, `allowLoad` и `allowUpdate`. К профилю привязаны владелец, операция, файл базы, среда, исполняемые файлы и три точных набора XML. Хост готовит каталоги `pre-client` и `post-client` с одобренными копиями `worker.exe`. База, допуск и платформа в репозиторий не входят.
+
+Инструмент `apply_and_test_scheduled_job` принимает `objectUuid`, `expectedPackageSha256` и `nocache=true`. Он включает Use и Predefined у ScheduledJob.FixtureSchedule. В пакете только `ScheduledJobs/FixtureSchedule.xml` и `ScheduledJobs/FixtureSchedule/Ext/Schedule.xml`. После обновления базы два независимых подключения читают FixtureHits до и после запуска одного тонкого клиента. Клиент должен подтвердить один активный экземпляр с периодом 15 секунд и одно срабатывание. При потере ответа запросите `operation_status` по исходному `operationId` в профиле чтения. При Unknown не повторяйте применение.
+
+<details>
+<summary>Учебная конфигурация MetadataAccessEventsFixture и два проверяемых модуля</summary>
+
+Используйте числовую константу FixtureHits с исходным значением 0. Сервер сверяет текст обоих модулей в конфигурации БД, включая завершающий перевод строки. Сохраните тексты как UTF-8. Переносы CRLF приводятся к LF. Клиент наблюдает за счётчиком и закрывается самостоятельно. Только планировщик вызывает обработчик задания.
+
+Общий серверный модуль FixtureHooks с разрешённым вызовом сервера
+
+```bsl
+// The scheduler calls this fixed synthetic handler to increment the witness.
+Procedure ScheduledRun() Export
+    Constants.FixtureHits.Set(Constants.FixtureHits.Get() + 1);
+EndProcedure
+
+// Read the witness from the owned client without invoking the job handler.
+Function CountRuns() Export
+    Return Constants.FixtureHits.Get();
+EndFunction
+
+// Inspect the actual predefined job in the scheduler's application session.
+Function ObserveSchedule() Export
+    Try
+        Jobs = ScheduledJobs.GetScheduledJobs();
+        If Jobs.Count() = 1 Then
+            UseState = ?(Jobs[0].Use, "enabled", "disabled");
+            Return String(Jobs.Count()) + ";" + UseState + ";" + String(Jobs[0].Schedule.RepeatPeriodInDay);
+        EndIf;
+        Return String(Jobs.Count());
+    Except
+        Return Left(ErrorDescription(), 220);
+    EndTry;
+EndFunction
+```
+
+Модуль управляемого приложения
+
+```bsl
+Перем Попытки;
+
+Процедура ПриНачалеРаботыСистемы()
+    Попытки = 0;
+    ПодключитьОбработчикОжидания("ОжидатьОдинЗапуск", 1, Истина);
+КонецПроцедуры
+
+// This test client waits for the scheduler and exits normally on completion or timeout.
+Процедура ОжидатьОдинЗапуск() Экспорт
+    Попытки = Попытки + 1;
+    ЧислоЗапусков = FixtureHooks.CountRuns();
+    Если ЧислоЗапусков >= 1 Или Попытки >= 200 Тогда
+        Квитанция = Новый ЗаписьТекста(ПараметрЗапуска + ".schedule-witness.txt", КодировкаТекста.UTF8);
+        Квитанция.ЗаписатьСтроку(Строка(ЧислоЗапусков));
+        Квитанция.Закрыть();
+        Состояние = Новый ЗаписьТекста(ПараметрЗапуска + ".schedule-state.txt", КодировкаТекста.UTF8);
+        Состояние.ЗаписатьСтроку(FixtureHooks.ObserveSchedule());
+        Состояние.Закрыть();
+        ЗавершитьРаботуСистемы(Ложь);
+    Иначе
+        ПодключитьОбработчикОжидания("ОжидатьОдинЗапуск", 1, Истина);
+    КонецЕсли;
+КонецПроцедуры
+```
+
+</details>
+
 ## Как проверить срабатывание подписки
 
 В каталоге компонента запустите `cargo test --release --locked event`. Эти тесты работают без 1С. Реальные записи требуют отдельной закрытой учебной FileDB без хранилища на 8.3.18.1208 x86 и сборки `role-worker` по инструкции ниже. База и разрешение владельца в поставку не входят. Для 8.3.27.1859 x64 проверка ещё не проводилась.

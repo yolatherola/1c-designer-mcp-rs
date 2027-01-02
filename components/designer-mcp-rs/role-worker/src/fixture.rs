@@ -145,28 +145,37 @@ pub(super) fn run(pin: &str) -> Result<()> {
     need(
         plain_drive(root)
             && usize::BITS == 32
-            && root
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|p| p == "role-application" || p == "event-application")
+            && root.parent().and_then(Path::file_name).is_some_and(|p| {
+                p == "role-application" || p == "event-application" || p == "schedule-application"
+            })
             && hex(key, 32)
             && exe == dir.join("worker.exe"),
         "SCOPE",
     )?;
     let (_seal, data) = sealed(&dir.join("job.json"), pin)?;
     let job: Grant = serde_json::from_slice(&data).map_err(|_| "JOB")?;
-    let (slot, domain, claim, intent) = match (job.allowed, job.event_step.as_deref()) {
-        (Some(allowed), None) => (
+    let (slot, domain, claim, intent) = match (
+        job.allowed,
+        job.event_step.as_deref(),
+        job.schedule_step.as_deref(),
+    ) {
+        (Some(allowed), None, None) => (
             if allowed { "allowed" } else { "denied" },
             "role-application",
             "role.claim",
             "role-operation/intent.json",
         ),
-        (None, Some(step @ ("control" | "check-control" | "trigger" | "check-trigger"))) => (
+        (None, Some(step @ ("control" | "check-control" | "trigger" | "check-trigger")), None) => (
             step,
             "event-application",
             "event.claim",
             "event-operation/intent.json",
+        ),
+        (None, None, Some(step @ ("pre-client" | "post-client"))) => (
+            step,
+            "schedule-application",
+            "schedule.claim",
+            "schedule-operation/intent.json",
         ),
         _ => return Err("WORKER_SCOPE"),
     };
@@ -196,6 +205,14 @@ pub(super) fn run(pin: &str) -> Result<()> {
                     && auth["schemaVersion"] == 1
                     && job.initial_counter.is_none()
                     && auth.get("initialCounter").is_none()
+            } else if job.schedule_step.is_some() {
+                auth["schemaVersion"] == 4
+                    && auth["initialCounter"] == 0
+                    && job.initial_counter == Some(0)
+                    && auth["allowScheduledClient"] == true
+                    && auth.get("allowControlWrite").is_none()
+                    && auth.get("allowTriggerWrite").is_none()
+                    && auth.get("allowReadUsers").is_none()
             } else {
                 auth["allowControlWrite"] == true
                     && auth["allowTriggerWrite"] == true

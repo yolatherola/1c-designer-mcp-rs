@@ -13,6 +13,35 @@ fn count(s: &IDispatch) -> Result<i32> {
     need(n == 0.0 || n == 1.0 || n == 2.0, "COUNT_RANGE")?;
     Ok(n as i32)
 }
+fn expected_count(step: &str) -> Result<i32> {
+    match step {
+        "pre-client" => Ok(0),
+        "post-client" => Ok(1),
+        _ => Err("SCHEDULE_STEP"),
+    }
+}
+pub(super) fn scheduled_count(root: &Path, dll: &str, step: &str) -> Result<Value> {
+    let expected = expected_count(step)?;
+    let conn = connector(dll)?;
+    let file = format!("File=\"{}\";", root.join("database").display());
+    let session = invoke(&conn, "Connect", Some(file.as_str().into()))?;
+    need(
+        text(&object(&session, "Metadata")?, "Name")? == "MetadataAccessEventsFixture",
+        "METADATA",
+    )?;
+    mark(root, "observation", step)?;
+    let counter = count(&session)?;
+    need(counter == expected, "SCHEDULE_COUNTER")?;
+    Ok(json!({"counter":counter,"writes":0}))
+}
+#[test]
+fn schedule_steps_are_read_only_and_ordered() {
+    assert_eq!(expected_count("pre-client"), Ok(0));
+    assert_eq!(expected_count("post-client"), Ok(1));
+    for label in ["control", "trigger", "client", ""] {
+        assert!(expected_count(label).is_err());
+    }
+}
 fn catalog(s: &IDispatch) -> Result<IDispatch> {
     let md = object(s, "Metadata")?;
     need(

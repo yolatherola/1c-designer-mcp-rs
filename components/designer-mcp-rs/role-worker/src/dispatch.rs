@@ -171,9 +171,14 @@ pub fn witness(root: &Path, dll: &str, job: &crate::Grant) -> Result<Value> {
         .ok()
         .map_err(|_| "COM_INIT")?;
     let sta = Apartment;
-    let result = match (job.allowed, job.event_step.as_deref()) {
-        (Some(allowed), None) => query(root, dll, allowed),
-        (None, Some(step)) => event::run(root, dll, job, step),
+    let result = match (
+        job.allowed,
+        job.event_step.as_deref(),
+        job.schedule_step.as_deref(),
+    ) {
+        (Some(allowed), None, None) => query(root, dll, allowed),
+        (None, None, Some(step)) => event::scheduled_count(root, dll, step),
+        (None, Some(step), None) => event::run(root, dll, job, step),
         _ => Err("WORKER_SCOPE"),
     };
     // All automation values, references and the session are out of scope before teardown.

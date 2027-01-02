@@ -374,7 +374,7 @@ impl Server {
             if let Some(ReadProfile::Nested(reader)) = &self.profile {
                 status["nestedForm"] = reader.status();
             }
-            if let Some(ReadProfile::Role(reader)) = &self.profile {status[if reader.event(){"subscription"}else{"role"}]=reader.status();}
+            if let Some(ReadProfile::Role(reader)) = &self.profile {status[reader.domain()]=reader.status();}
             if let Some(ReadProfile::Boolean(reader)) = &self.profile {
                 status["booleanConstant"] = reader.status();
             }
@@ -633,7 +633,7 @@ impl ServerHandler for Server {
                 .chain(template::forms::TOOLS)
                 .chain(template::nested::TOOLS)
                 .chain(template::descriptor::TOOLS)
-                .chain([template::descriptor::role::APPLY,template::descriptor::role::EVENT])
+                .chain([template::descriptor::role::APPLY,template::descriptor::role::EVENT,template::descriptor::role::SCHEDULE])
                 .chain([template::descriptor::boolean::PREPARE])
                 .chain([template::descriptor::FINISH,template::descriptor::APPLY_SECTION,template::descriptor::APPLY_BOOLEAN])
                 .chain(template::resources::TOOLS)
@@ -793,7 +793,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         } else if args.first().is_some_and(|s| s == "--resource-modules" || s == "--review-resource-modules") {
             (Some(ReadProfile::Resources(Box::new(template::resources::Reader::open(&args)?))), None)
-        } else if args.first().is_some_and(|s| s == "--role-application" || s == "--review-role-application" || s=="--event-application" || s=="--review-event-application") {
+        } else if args.first().is_some_and(|s| matches!(s.to_str(), Some("--role-application" | "--review-role-application" | "--event-application" | "--review-event-application" | "--schedule-application" | "--review-schedule-application"))) {
             (Some(ReadProfile::Role(Box::new(template::descriptor::role::Reader::open(&args)?))),None)
         } else if args.first().is_some_and(|s| s == "--boolean-constant-plan" || s == "--review-boolean-constant") {
             (Some(ReadProfile::Boolean(Box::new(template::descriptor::boolean::Reader::open(&args)?))), None)

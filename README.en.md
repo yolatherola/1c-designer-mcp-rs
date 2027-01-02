@@ -4,6 +4,8 @@ The [two-client training workflow](components/designer-mcp-rs/README.md#полу
 
 [Русский](README.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
+Run `cargo test --release --locked schedul` in the component directory for offline scheduler checks. The [live scheduled job example](components/designer-mcp-rs/README.md#как-проверить-регламентное-задание) requires a dedicated 8.3.18.1208 x86 FileDB. Two independent Rust processes read the counter around one thin client session.
+
 A local [Model Context Protocol](https://modelcontextprotocol.io/) server written in Rust for developers working with 1C:Enterprise. It speaks JSON-RPC over standard input and output.
 
 For version 3 of a closed training FileDB and its repository, combine `history.staging` and `savedParent`. Check `repositoryCheck` in the responses to `reconcile_saved_report` and `capture_requirements`. The server compares the registration, report and module with the prior verified commit and checks the capture owner. Carry the original snapshot into the commit profile. Each write requires its own permission.
