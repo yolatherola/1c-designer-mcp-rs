@@ -2,6 +2,8 @@
 
 ## 2027-01-02
 
+- Добавлены [установка через агента](docs/editor.md) и проверка установленного сервера по MCP. Из чистого клона доступны проверка XML формы и автономные тесты библиотек редактора. Библиотека 8.3.18.1208 x86 ограничена двумя искусственными общими модулями. Для 8.3.27.1859 x64 добавлены проверка выбора, чтение и подготовка обратимого изменения на тестовых объектах. Для работы в Конфигураторе требуются отдельный владелец сеанса и транспорт. Живая правка на 8.3.27 пока не подтверждена.
+
 - Добавлено сравнение двух учебных CFE 8.3.18 с одним общим модулем. Команда `compare_configuration_extensions` проверяет внутренний индекс, версии и изменённые строки BSL без запуска платформы. Для [тестов](components/designer-mcp-rs/README.md#как-сравнить-два-расширения-без-запуска-1с) достаточно Rust на Windows x64. Установка расширений в этот режим не входит.
 
 - Added `apply_and_test_scheduled_job` for one synthetic predefined job on an isolated 8.3.18.1208 x86 FileDB. Two independent Rust readers check the counter before and after the thin client. The client observes one enabled job at a 15-second interval. Review uses the recorded result without launching 1C again.

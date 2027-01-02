@@ -1,0 +1,56 @@
+name: Windows setup
+on:
+  push:
+    branches: [main]
+    paths:
+      - install.ps1
+      - tests/install.ps1
+      - .github/workflows/install.yml
+      - components/editor-8318/**
+      - components/native-8327/**
+      - components/edit-8327/**
+      - examples/Form.xml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Install from source and test stdio (no 1C)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install without a preconfigured Rust toolchain
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP\build"
+          $dest = "$env:RUNNER_TEMP\private"
+          $report = & ./install.ps1 -Destination $dest -BootstrapRust -CheckEditorComponents | ConvertFrom-Json
+          if ($report.mcp -ne 'verified' -or !$report.offlineEditorTests -or $report.liveWriteVerified -or $report.editor -ne 'not-connected') { throw 'setup failed' }
+          Write-Host "Verified installed MCP. No live editor was used."
+      - name: Check repeat installation, source drift and editor status
+        shell: pwsh
+        run: ./tests/install.ps1
+  library:
+    name: Build and test x86 library (no 1C)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Test and compile the restricted x86 library
+        working-directory: components/editor-8318
+        shell: pwsh
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'target' }
+          cargo test --release --locked --target i686-pc-windows-msvc --lib
+          if ($LASTEXITCODE) { throw 'tests' }
+          cargo build --release --locked --target i686-pc-windows-msvc
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath 'target/i686-pc-windows-msvc/release/designer_editor_8318.dll')) { throw 'library' }

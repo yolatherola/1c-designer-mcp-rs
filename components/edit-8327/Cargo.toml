@@ -1,0 +1,14 @@
+[package]
+name = "designer-edit-8327"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "edit.rs"
+
+[dependencies]
+designer-reader-8327 = { path = "../native-8327" }
+designer-mcp = { path = "../designer-mcp-rs" }
+sha2 = "=0.10.9"
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Threading"] }

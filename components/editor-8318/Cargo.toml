@@ -1,0 +1,18 @@
+[package]
+name = "designer-editor-8318"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "editor.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows-link = "=0.2.1"
+windows-sys = { version = "=0.61.2", default-features = false }
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
