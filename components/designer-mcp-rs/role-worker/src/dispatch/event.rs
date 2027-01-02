@@ -10,7 +10,7 @@ fn count(s: &IDispatch) -> Result<i32> {
     let hits = object(&object(s, "Constants")?, "FixtureHits")?;
     let value = call(&hits, "Get", DISPATCH_METHOD, None)?;
     let n = f64::try_from(&value).map_err(|_| "COUNT_TYPE")?;
-    need(n == 1.0 || n == 2.0, "COUNT_RANGE")?;
+    need(n == 0.0 || n == 1.0 || n == 2.0, "COUNT_RANGE")?;
     Ok(n as i32)
 }
 fn catalog(s: &IDispatch) -> Result<IDispatch> {
@@ -36,10 +36,18 @@ fn found(c: &IDispatch, code: &str) -> Result<bool> {
 fn state(s: &IDispatch, c: &IDispatch) -> Result<(i32, bool, bool)> {
     Ok((count(s)?, found(c, CONTROL)?, found(c, TRIGGER)?))
 }
-fn expected(step: &str) -> Result<(&'static str, bool, (i32, bool, bool), (i32, bool, bool))> {
-    let initial = (1, false, false);
-    let control = (1, true, false);
-    let triggered = (2, true, true);
+fn expected(
+    step: &str,
+    initial_counter: Option<u8>,
+) -> Result<(&'static str, bool, (i32, bool, bool), (i32, bool, bool))> {
+    let base = match initial_counter {
+        None => 1,
+        Some(0) => 0,
+        _ => return Err("COUNTER_POLICY"),
+    };
+    let initial = (base, false, false);
+    let control = (base, true, false);
+    let triggered = (base + 1, true, true);
     match step {
         "control" => Ok((CONTROL, true, initial, control)),
         "check-control" => Ok((CONTROL, false, control, control)),
@@ -49,7 +57,7 @@ fn expected(step: &str) -> Result<(&'static str, bool, (i32, bool, bool), (i32, 
     }
 }
 pub(super) fn run(root: &Path, dll: &str, job: &crate::Grant, step: &str) -> Result<Value> {
-    let (code, write, before, after) = expected(step)?;
+    let (code, write, before, after) = expected(step, job.initial_counter)?;
     let conn = connector(dll)?;
     let file = format!("File=\"{}\";", root.join("database").display());
     let session = invoke(&conn, "Connect", Some(file.as_str().into()))?;
@@ -77,19 +85,29 @@ pub(super) fn run(root: &Path, dll: &str, job: &crate::Grant, step: &str) -> Res
 }
 #[test]
 fn only_the_second_write_increments_the_counter() {
-    let mut previous = (1, false, false);
-    let mut writes = 0;
-    for step in ["control", "check-control", "trigger", "check-trigger"] {
-        let (_, write, start, end) = expected(step).unwrap();
-        assert_eq!(previous, start);
-        assert_eq!(write, matches!(step, "control" | "trigger"));
-        assert_eq!(end.0 - start.0, i32::from(step == "trigger"));
-        if !write {
-            assert_eq!(start, end);
+    for (policy, base) in [(None, 1), (Some(0), 0)] {
+        let mut previous = (base, false, false);
+        let mut writes = 0;
+        for step in ["control", "check-control", "trigger", "check-trigger"] {
+            let (_, write, start, end) = expected(step, policy).unwrap();
+            assert_eq!(previous, start);
+            assert_eq!(write, matches!(step, "control" | "trigger"));
+            assert_eq!(end.0 - start.0, i32::from(step == "trigger"));
+            if !write {
+                assert_eq!(start, end);
+            }
+            writes += u8::from(write);
+            previous = end;
         }
-        writes += u8::from(write);
-        previous = end;
+        assert_eq!((writes, previous), (2, (base + 1, true, true)));
+        assert!(expected("other", policy).is_err());
     }
-    assert_eq!((writes, previous), (2, (2, true, true)));
-    assert!(expected("other").is_err());
+}
+#[test]
+fn initial_counter_cannot_be_chosen_by_observation() {
+    assert!(expected("control", Some(1)).is_err());
+    assert_ne!(
+        expected("trigger", None).unwrap().2,
+        expected("trigger", Some(0)).unwrap().2
+    );
 }

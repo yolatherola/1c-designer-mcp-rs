@@ -4,14 +4,21 @@
 
 В каталоге компонента запустите `cargo test --release --locked event`. Эти тесты работают без 1С. Реальные записи требуют отдельной закрытой учебной FileDB без хранилища на 8.3.18.1208 x86 и сборки `role-worker` по инструкции ниже. База и разрешение владельца в поставку не входят. Для 8.3.27.1859 x64 проверка ещё не проводилась.
 
-`apply_and_test_event_subscription` проверяет ровно один файл XML 2.11, `EventSubscriptions/FixtureSubscription.xml`. В нём меняется только обработчик `CommonModule.FixtureHooks.IgnoreFixtureWrite` на `CommonModule.FixtureHooks.OnFixtureWrite`. Сервер проверяет исходный модуль и состояние шести ресурсов. До загрузки контрольная запись EVENT04 должна оставить FixtureHits равным 1. После загрузки и обновления запись EVENT05 должна увеличить его до 2. Каждую запись проверяет отдельный процесс чтения. Четыре процесса используют по одному соединению.
+`apply_and_test_event_subscription` проверяет ровно один файл XML 2.11, `EventSubscriptions/FixtureSubscription.xml`. В нём меняется только обработчик `CommonModule.FixtureHooks.IgnoreFixtureWrite` на `CommonModule.FixtureHooks.OnFixtureWrite`. Сервер проверяет исходный модуль и состояние шести ресурсов. Контрольная запись EVENT04 должна сохранить исходное значение FixtureHits. После загрузки и обновления запись EVENT05 должна увеличить его ровно на единицу. Каждую запись проверяет отдельный процесс чтения. Четыре процесса используют по одному соединению.
+
+| Разрешение стенда | До загрузки | После обновления |
+| --- | --- | --- |
+| `schemaVersion=3`, обязательно `initialCounter=0` | 0 → 0 | 0 → 1 |
+| `schemaVersion=2`, без `initialCounter` | 1 → 1 | 1 → 2 |
+
+Для нового стенда используйте версию 3. Сервер сверяет начальное значение до записи и сохраняет в квитанции `proof.beforeChange` и `proof.afterChange` из проверенных наблюдений. В том же ответе доступны версия платформы, состав проверки и результаты загрузки и обновления. Этот формат прошёл проверку прежнего сценария подписки. Для чтения старой квитанции версии 2 сохраните исходное разрешение и хеш рабочего процесса.
 
 ```text
 designer-mcp --event-application <grant.json> --sha256 <grant_digest> --worker-sha256 <approved_worker_digest>
 designer-mcp --review-event-application <grant.json> --sha256 <grant_digest> --worker-sha256 <approved_worker_digest>
 ```
 
-Для записи владелец передаёт `DESIGNER_EVENT_FIXTURE_TICKET`. Разрешение с `schemaVersion=2` связывает процесс владельца, базу, идентификатор операции, UUID подписки, хеши пакета и среды, наборы baseline, candidate, saved и resources. Отдельно нужны `allowControlWrite`, `allowLoad`, `allowUpdate` и `allowTriggerWrite`. Для проверки результата используйте `operation_status` в режиме чтения. При Unknown не повторяйте запись.
+Для записи владелец передаёт `DESIGNER_EVENT_FIXTURE_TICKET`. Разрешение с проверенным хешем связывает процесс владельца, базу, идентификатор операции, UUID подписки, хеши пакета и среды, наборы baseline, candidate, saved и resources. Отдельно нужны `allowControlWrite`, `allowLoad`, `allowUpdate` и `allowTriggerWrite`. Для проверки результата используйте `operation_status` в режиме чтения. При Unknown не повторяйте запись.
 
 ## Проверка прав двух учебных пользователей
 

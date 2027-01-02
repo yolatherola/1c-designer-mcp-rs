@@ -34,6 +34,8 @@ Use `--managed-forms <profile.json> --sha256 <profile-sha256>` with two pinned l
 
 ## Explore BSL context and XML templates offline
 
+For a fresh subscription fixture, grant version 3 requires `initialCounter=0`. The control write must leave the counter at zero and the trigger must raise it to one. Version 2 receipts remain readable with their original grant and worker digest.
+
 Run `cargo test --release --locked event` in the [server directory](components/designer-mcp-rs/) to test the event subscription policy offline. The live `apply_and_test_event_subscription` check compares two test writes and reads the counter in separate processes on a dedicated 8.3.18.1208 x86 training database.
 
 Run `cargo test --release --locked role` in the component directory to check the [role restrictions](components/designer-mcp-rs/README.md#проверка-прав-двух-учебных-пользователей) without 1C. Applying a single catalog read permission and testing the same query as two users requires a separate 8.3.18.1208 x86 training FileDB and a 32-bit Rust worker.

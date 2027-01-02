@@ -17,6 +17,7 @@ struct Grant {
     root: String,
     allowed: Option<bool>,
     event_step: Option<String>,
+    initial_counter: Option<u8>,
     pid: u32,
     birth: u64,
     artificial: bool,

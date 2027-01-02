@@ -2,6 +2,8 @@
 
 ## 2027-01-02
 
+- Added a zero-based event subscription fixture with grant version 3. Its receipt includes the control and trigger observations, native command results and checked scope. Version 2 retains its original one-to-two counter check. The offline suite checks grant isolation. Live writes require a dedicated 8.3.18.1208 x86 training FileDB.
+
 - Added `apply_and_test_event_subscription` for one synthetic XML 2.11 handler change. It checks a control write before loading and a trigger write after updating, then verifies each result through a fresh connection. Receipt review never replays a write. Offline tests run without the separate 8.3.18.1208 x86 fixture.
 
 - Added `apply_and_test_role` for one unbound 8.3.18.1208 x86 training FileDB. It verifies a two-file XML delta, checks one query with two users through an isolated Rust worker and supports receipt review without replay. Offline tests cover policy, authority and incomplete receipts. Live checks require an external fixture.

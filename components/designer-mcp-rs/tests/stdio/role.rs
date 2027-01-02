@@ -220,3 +220,37 @@ fn event_review_is_read_only_and_an_unsealed_claim_blocks_the_operation() {
     review.finish();
     assert!(!f.root.join("event-operation").exists());
 }
+
+#[test]
+fn event_zero_requires_a_distinct_grant_and_never_grants_write_on_review() {
+    let mut f = subscription();
+    for (version, initial) in [
+        (2, None),
+        (2, Some(0)),
+        (3, None),
+        (3, Some(1)),
+        (4, Some(0)),
+    ] {
+        f.grant["schemaVersion"] = json!(version);
+        f.grant["initialCounter"] = json!(initial);
+        let invalid = f.launch(true, &hash(b"worker")).output().unwrap();
+        assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    }
+    f.grant["schemaVersion"] = json!(3);
+    f.grant["initialCounter"] = json!(0);
+    let mut review = Client::start(&mut f.launch(true, &hash(b"worker")));
+    let menu = review.rpc("tools/list", json!({}));
+    assert!(
+        menu["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != EVENT)
+    );
+    assert_eq!(
+        review.call(STATUS, json!({"operationId":KEY}), false)["state"],
+        "NotStarted"
+    );
+    review.finish();
+    assert!(!f.root.join("event.claim").exists());
+}

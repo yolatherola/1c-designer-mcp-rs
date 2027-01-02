@@ -84,6 +84,8 @@ impl Runtime {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Grant {
     schema_version: u8,
+    #[serde(default, deserialize_with = "present_counter")]
+    initial_counter: Option<u8>,
     runtime_sha256: String,
     baseline: Hashes,
     candidate: Hashes,
@@ -105,6 +107,9 @@ struct Grant {
     allow_trigger_write: Option<bool>,
     worker_sha256: String,
     platform_exe: PathBuf,
+}
+fn present_counter<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    <u8 as serde::Deserialize>::deserialize(d).map(Some)
 }
 pub(crate) struct Reader {
     g: Grant,
@@ -151,7 +156,10 @@ impl Reader {
         let g: Grant = serde_json::from_slice(&pinned(&path, &pin, LIMIT)?).map_err(|_| INVALID)?;
         need(
             g.resources.event() == event
-                && g.schema_version == if event { 2 } else { 1 }
+                && matches!(
+                    (event, g.schema_version, g.initial_counter),
+                    (false, 1, None) | (true, 2, None) | (true, 3, Some(0))
+                )
                 && g.root.parent().and_then(Path::file_name).is_some_and(|s| {
                     s == if event {
                         "event-application"
@@ -687,7 +695,10 @@ impl Reader {
             "database":self.g.database_id,"worker":self.g.worker_sha256,"request":sha256(&bytes(&self.intent())?),
             "operation":self.g.operation_id,"authority":self.pin,"runtime":self.g.runtime_sha256});
         if self.event() {
-            job["event_step"] = json!(label)
+            job["event_step"] = json!(label);
+            if let Some(base) = self.g.initial_counter {
+                job["initial_counter"] = json!(base);
+            }
         } else {
             job["allowed"] = json!(label == "allowed")
         }
@@ -712,11 +723,12 @@ impl Reader {
         )?;
         let mut extra = Vec::new();
         let row = if self.event() {
+            let base = self.g.initial_counter.unwrap_or(1);
             let (code, before, after, write) = match label {
-                "control" => ("EVENT04", 1, 1, 1),
-                "check-control" => ("EVENT04", 1, 1, 0),
-                "trigger" => ("EVENT05", 1, 2, 1),
-                "check-trigger" => ("EVENT05", 2, 2, 0),
+                "control" => ("EVENT04", base, base, 1),
+                "check-control" => ("EVENT04", base, base, 0),
+                "trigger" => ("EVENT05", base, base + 1, 1),
+                "check-trigger" => ("EVENT05", base + 1, base + 1, 0),
                 _ => return Err(UNSURE),
             };
             extra.push(("observation", label));
@@ -727,7 +739,7 @@ impl Reader {
                     need(!exists(&d.join(name))?, UNSURE)?;
                 }
             }
-            json!({"step":label,"code":code,"controlPresent":true,"triggerPresent":after==2,
+            json!({"step":label,"code":code,"controlPresent":true,"triggerPresent":after>base,
                 "counterBefore":before,"counterAfter":after,"invocations":after-before,"testWrites":write})
         } else {
             let allowed = label == "allowed";
@@ -782,6 +794,7 @@ impl Reader {
             held,
         )?;
         let mut journal = Hashes::new();
+        let mut native = std::collections::BTreeMap::new();
         let mut last = None;
         let order: &[&str] = if self.event() {
             &[
@@ -817,10 +830,18 @@ impl Reader {
                         value == json!({"stage":stage,"authority":self.pin,"automaticRetry":false}),
                         UNSURE,
                     )?,
-                    "exit" => need(
-                        value == json!({"stage":stage,"code":0,"closed":true}),
-                        UNSURE,
-                    )?,
+                    "exit" => {
+                        need(
+                            value == json!({"stage":stage,"code":0,"closed":true}),
+                            UNSURE,
+                        )?;
+                        if matches!(stage, "load" | "update") {
+                            native.insert(
+                                stage,
+                                json!({"exitCode":value["code"],"handleClosed":value["closed"]}),
+                            );
+                        }
+                    }
                     _ => {
                         let time = value["birth"]
                             .as_str()
@@ -886,13 +907,26 @@ impl Reader {
                 json!({"sameAction":"read-known-catalog-row","users":witnesses}),
             )
         };
-        Ok(
-            json!({"state":"Succeeded","status":"passed","code":"METADATA_WITNESS_PASSED",
+        let mut receipt = json!({"state":"Succeeded","status":"passed","code":"METADATA_WITNESS_PASSED",
             "operationId":self.g.operation_id,"resultKnown":true,"automaticRetry":false,
             "objectUuid":self.g.object_uuid,"objectName":object,"packageSha256":self.g.package_sha256,
             "databaseId":self.g.database_id,"authoritySha256":self.pin,"journal":journal,
             "verifiedFiles":self.g.saved,"proof":proof,
-            "targetedObjects":1,"fullExports":0,"repository":false,"writeAuthorized":false}),
-        )
+            "targetedObjects":1,"fullExports":0,"repository":false,"writeAuthorized":false});
+        if self.g.schema_version == 3 {
+            // Derive the scenario summary only after all four observations and native exits were verified.
+            receipt["proof"]["beforeChange"] =
+                receipt["proof"]["observations"][0]["witness"].clone();
+            receipt["proof"]["afterChange"] =
+                receipt["proof"]["observations"][2]["witness"].clone();
+            receipt["loadNative"] = native.remove("load").ok_or(UNSURE)?;
+            receipt["updateNative"] = native.remove("update").ok_or(UNSURE)?;
+            receipt["kind"] = json!("subscription");
+            receipt["platformVersion"] = json!("8.3.18.1208");
+            receipt["resourcesReleased"] = json!(true);
+            receipt["trace"] = json!({"targetedObjectCount":1,"fullConfigurationPass":false,
+                "fullConfigurationExport":false,"fullConfigurationSnapshot":false});
+        }
+        Ok(receipt)
     }
 }

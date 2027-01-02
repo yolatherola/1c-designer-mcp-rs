@@ -192,11 +192,18 @@ pub(super) fn run(pin: &str) -> Result<()> {
         auth["artificial"] == true
             && auth["root"] == job.root
             && if job.allowed.is_some() {
-                auth["allowReadUsers"] == true && auth["schemaVersion"] == 1
+                auth["allowReadUsers"] == true
+                    && auth["schemaVersion"] == 1
+                    && job.initial_counter.is_none()
+                    && auth.get("initialCounter").is_none()
             } else {
                 auth["allowControlWrite"] == true
                     && auth["allowTriggerWrite"] == true
-                    && auth["schemaVersion"] == 2
+                    && match job.initial_counter {
+                        None => auth["schemaVersion"] == 2 && auth.get("initialCounter").is_none(),
+                        Some(0) => auth["schemaVersion"] == 3 && auth["initialCounter"] == 0,
+                        _ => false,
+                    }
             }
             && auth["operationId"] == job.operation
             && auth["workerSha256"] == job.worker
